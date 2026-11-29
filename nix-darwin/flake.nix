@@ -395,6 +395,8 @@
           "ghostty"
           "google-chrome"
           "keycastr"
+          # Audible audiobook manager
+          "libation"
           # Open-source firewall (Objective-See)
           "lulu"
           # Finder alternative
