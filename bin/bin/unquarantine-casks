@@ -1,0 +1,52 @@
+#!/bin/sh
+# unquarantine-casks: remove the quarantine flag from named Homebrew casks.
+#
+# Homebrew puts com.apple.quarantine on each file that a cask downloads. A
+# command-line tool with that flag gets a Gatekeeper check on its first
+# launch. When launchd starts the tool, that check can fail with no person
+# to click through the dialog, and macOS kills the process (exit 137). This
+# stopped the Obsidian backup after a `brew upgrade` of duplicacy-cli on
+# 2026-11-27.
+#
+# The script clears the flag only from a file that spctl accepts as
+# notarized and that the Developer ID team in ALLOW signed. Any other file
+# keeps the flag, and the script tells you and exits 1. A file with no flag
+# is not changed.
+#
+# Two callers run it: the brew() wrapper in zsh/aliases-macos.zsh after
+# `brew upgrade`, `install` or `reinstall`, and postActivation in
+# nix-darwin/flake.nix on each switch. Stow links it to ~/bin.
+#
+# CASKROOM replaces /opt/homebrew/Caskroom, for the tests.
+
+CASKROOM="${CASKROOM:-/opt/homebrew/Caskroom}"
+
+# One entry for each cask: the cask name, a colon, and the team ID that must
+# sign each of its files.
+ALLOW="duplicacy-cli:A7TE8F9T82"
+
+status=0
+for entry in $ALLOW; do
+  cask=${entry%%:*}
+  team=${entry#*:}
+  for f in "$CASKROOM/$cask"/*/*; do
+    [ -f "$f" ] || continue
+    xattr -p com.apple.quarantine "$f" >/dev/null 2>&1 || continue
+    check=$(spctl -a -vv -t open --context context:primary-signature "$f" 2>&1)
+    case $check in
+      *": accepted"*"source=Notarized Developer ID"*"($team)"*) ;;
+      *)
+        echo "unquarantine-casks: $f is not notarized by team $team, so it keeps the quarantine flag" >&2
+        status=1
+        continue
+        ;;
+    esac
+    if xattr -d com.apple.quarantine "$f"; then
+      echo "unquarantine-casks: removed the quarantine flag from $f" >&2
+    else
+      echo "unquarantine-casks: could not remove the quarantine flag from $f" >&2
+      status=1
+    fi
+  done
+done
+exit $status

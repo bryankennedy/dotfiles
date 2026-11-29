@@ -24,6 +24,26 @@ compy() {
 }
 
 # -------------------------------------------------------------------
+# Homebrew
+# -------------------------------------------------------------------
+
+# After a command that can download a cask, remove the quarantine flag from
+# the casks that launchd runs. A tool with the flag gets a Gatekeeper check
+# on its first launch, and launchd cannot click through the dialog. The
+# script decides which files are safe (bin/bin/unquarantine-casks). The
+# wrapper returns the exit status of brew. `command brew` skips this.
+brew() {
+  command brew "$@"
+  local rc=$?
+  case $1 in
+    upgrade|install|reinstall)
+      [[ -x "$HOME/bin/unquarantine-casks" ]] && "$HOME/bin/unquarantine-casks"
+      ;;
+  esac
+  return $rc
+}
+
+# -------------------------------------------------------------------
 # ssh with the FIDO touch dialog (INFRA-381)
 # -------------------------------------------------------------------
 

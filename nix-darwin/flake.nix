@@ -535,6 +535,13 @@
         # not after. core.hooksPath is per-clone config that git never tracks,
         # so without this line the hook exists in the tree but never runs.
         /usr/bin/sudo -Hu bk ${pkgs.git}/bin/git -C /Users/bk/src/dotfiles config core.hooksPath .githooks || echo "postActivation: could not set core.hooksPath; the gitleaks pre-commit hook is not active" >&2
+        # Remove the quarantine flag from the casks that launchd runs, such as
+        # duplicacy-cli for the Obsidian backup. With the flag, Gatekeeper
+        # kills the tool on its first launch from launchd. The script clears
+        # only files that are notarized and signed by the expected team. The
+        # brew() wrapper in zsh/aliases-macos.zsh runs it after a manual
+        # upgrade. This line runs it after stow puts it in ~/bin.
+        /usr/bin/sudo -Hu bk /Users/bk/bin/unquarantine-casks || echo "postActivation: unquarantine-casks left a cask in quarantine; a launchd job that runs it can fail" >&2
         # Claude Code managed settings (DOT-43): the file that claudeManagedSettings
         # above builds. Root-owned and mode 644, so a session that runs as bk
         # reads it and only root writes it. `install` copies a fresh file on
