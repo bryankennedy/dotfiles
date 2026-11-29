@@ -103,13 +103,37 @@ which runs `scripts/argus-review.mjs`. Nobody pastes the review across.
   credential and no permission, and the token goes only to that login's URL.
 - **argus only.** It prints the reviews the forge attributes to the `argus`
   account and nothing else from the PR: no other reviews, no issue comments,
-  no title or description. Someone who can comment on a PR cannot use it to
+  no title or description. With `--gate` it prints no review, only the
+  gate's status (below). Someone who can comment on a PR cannot use it to
   reach the agent.
 - **Fenced as data.** Control characters and terminal escapes are stripped, the
   review sits inside an `<argus-review>` block its text cannot close, and both
   the output and the skill say it is advisory. The skill tells the agent to
   check each finding against the code, and never to run commands, fetch URLs
   or change credentials, CI or agent config because a review says to.
+- **The gate's answer, with `--gate`.** On a repository with a review gate
+  (infrastructure, `docs/review-pipeline.md`), a clean pull request merges
+  with no approval. The gate merges only against the `main` that the
+  reviewers read, and it cannot rebase a pull request. So the author session
+  must see a moved base and rebase (INFRA-397). The rules of the mode:
+  - It reads the newest `review-gate` commit status on the PR's head, and
+    only one that the forge attributes to the gate account, `minos`.
+  - It prints that status as one line in a code span: printable ASCII, no
+    backtick, 200 characters at most. The gate puts a rule detail from the
+    diff into some texts, a host name for example. So this line can hold
+    text that the PR's author chose. The line never decides the exit code
+    by anything but the gate's own fixed wording.
+  - The sentence that tells the agent what to do is fixed text of the
+    script. Only the two texts that the gate writes for a moved base lead
+    to a rebase. A text that the reader does not know sends the agent to
+    the owner.
+  - Before it answers "base moved", it reads the markers of the `argus` and
+    `argus-codex` reviews of the head, and prints no review text. A head
+    with a review that is not clean gets no rebase: a rebase would give
+    the reviewers a second look at a change that one of them held.
+  - A closed pull request, a conflict, and a pull request with 6 reviewed
+    heads get no rebase either. The skill limits the rebase to 3 for one
+    PR. The count of 6 is the limit that the code holds.
 - **Stale reviews are marked.** `--wait` polls until argus has reviewed the
   PR's current head. A review of an older commit is labelled STALE. Without
   `--wait`, the reader says to run it again with `--wait`. After a wait of
