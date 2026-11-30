@@ -196,7 +196,7 @@ export function gateAnswer({ merged, state, status }) {
  * Why an agent must not rebase this head, or null. A rebase gives each
  * reviewer a second look at the same change, so it is only for a head that
  * no review holds: a head with a review that is not clean stays with the
- * owner, as the gate has it without a moved base. The marker is read with
+ * owner. The marker is read with
  * the kit's own parser, and only from a review that the forge attributes to
  * a reviewer account.
  */
