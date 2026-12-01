@@ -565,7 +565,7 @@ export const sealReview = (payload, marker) => ({
 // --- the prompt (INFRA-296, INFRA-366) ----------------------------------------
 //
 // Three parts: this repository's prompt.md, which the sync never writes over;
-// the kit's contract.md, which the Codex review on bet uses too; and every
+// the kit's contract.md, which the Codex review uses too; and every
 // field that the PR's author wrote, each in a fenced block. No such field is
 // in the first two parts: a template that still has a placeholder for one
 // gets a pointer to its block.
