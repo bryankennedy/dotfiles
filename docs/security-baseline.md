@@ -137,11 +137,19 @@ Why it is tolerable: auto mode amplifies an injection, it does not create one, a
 
 The same two controls carry the entry in this repo (DOT-44). The PR gate is CODEOWNERS and branch protection on the forge, so the mode of a local session does not change what reaches `main`. The pinned inputs are the same in every project. The `default` pin that this repo held until 2026-11-10 was described here, but this entry did not count it as a control.
 
-This repo has one more path that the two controls do not cover (DOT-45). Stow links the main checkout into `$HOME`, so an edit there is live before a pull request exists. A third control covers it: agent sessions work in a worktree, which stow does not link, and the main checkout keeps a stricter mode in its untracked local settings. A worktree session starts in `auto` through `cw` (DOT-45b). The check is in the private findings file.
+This repo has one more path that the two controls do not cover (DOT-45). Stow links the main checkout into `$HOME`, so an edit there is live before a pull request exists. A third control covers it: agent sessions work in a worktree, which stow does not link, and the main checkout keeps a stricter mode in its untracked local settings. A worktree session starts in `auto` through `cw` (DOT-45b). The assessment is in the private findings file.
+
+This check shows the stricter mode (DOT-46). Run this command from the root of the main checkout:
+
+```sh
+node -e 'const fs=require("fs");let m;try{m=JSON.parse(fs.readFileSync(".claude/settings.local.json","utf8")).permissions?.defaultMode}catch{}console.log("main checkout mode: "+(m??"none"))'
+```
+
+It prints `main checkout mode: default` or another mode that is stricter than `auto`. It prints only the mode, not the rest of the file.
 
 The empty global `permissions.allow` list (finding 6) is a condition of the acceptance, not a third control. Until DOT-18 this entry listed it beside the other two as if it were the same kind of thing, and a review read it that way. An empty list pre-approves nothing, for any tool, and that is all this acceptance takes from it. It was never a control on one tool's calls: this repo tracks no permission rule or hook, and activation writes none. What the Mac's own settings file holds is recorded in the private findings file under DOT-18, not here. The gate and the pinned inputs carry the acceptance; the empty list only confirms that no rule widens what the mode already does.
 
-**Re-verify, do not re-decide.** Pass 2d's `node -e` check prints `allow entries: 0` and `hooks: none`. Reassess if the allow-list grows, if the gate is loosened, if a new unpinned skill or plugin source is added to activation, or if a permission rule for a single tool is ever counted on as a control here. Assess such a rule against the private findings file before relying on it.
+**Re-verify, do not re-decide.** Pass 2d's `node -e` check prints `allow entries: 0` and `hooks: none`. The DOT-45 check above prints a mode that is stricter than `auto`. Reassess if the DOT-45 check prints `auto`, `bypassPermissions` or `none`, if the allow-list grows, if the gate is loosened, if a new unpinned skill or plugin source is added to activation, or if a permission rule for a single tool is ever counted on as a control here. Assess such a rule against the private findings file before relying on it.
 
 ### The review job restores the runner cache
 *Accepted 2026-10-03 (DOT-33, INFRA-203). Rationale for keeping the runner as its basis in `docs/decisions/DOT-38.md`.*
