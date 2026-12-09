@@ -178,7 +178,11 @@ jobs:
           git worktree add --quiet --detach pr "$HEAD_SHA"
           base="$(git merge-base HEAD "$HEAD_SHA")"
           git diff --no-color --no-ext-diff --find-renames "$base" "$HEAD_SHA" > .review/pr.diff
-          patch_id="$(git patch-id --stable < .review/pr.diff | cut -d' ' -f1)"
+          # The patch id is of the diff with no context lines (INFRA-398):
+          # a change of main next to a hunk then does not give a rebased
+          # change a new patch id. Codex computes it the same way.
+          git diff --no-color --no-ext-diff --find-renames -U0 "$base" "$HEAD_SHA" > .review/pr.u0.diff
+          patch_id="$(git patch-id --stable < .review/pr.u0.diff | cut -d' ' -f1)"
           {
             echo "head $(git rev-parse "$HEAD_SHA^{commit}")"
             echo "base $(git rev-parse HEAD)"
