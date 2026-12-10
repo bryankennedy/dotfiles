@@ -231,11 +231,47 @@ jobs:
           fi
           echo "prepare $(date +%s)" >> "${RUNNER_TEMP:-/tmp}/argus-verdict-timings"
 
+      # Claude runs as argus-review, an unprivileged user with no groups and a
+      # home of its own (INFRA-391). Every step shell runs as root and holds
+      # the job token in its environment, and env -i does not stop a child of
+      # the same user from reading /proc/<parent>/environ (INFRA-377). The
+      # kernel refuses that read to a process of another user. The workspace
+      # becomes world-readable, so the user can read the files it reviews; it
+      # can write none of them. A gitconfig that root owns lets git, which
+      # Claude Code runs for context, accept the root-owned checkouts.
+      #
+      # The last check runs the user's read of this shell's environ. Any
+      # answer but "Permission denied" fails the job, so a review never runs
+      # where the token is reachable. A failure posts nothing, and the gate
+      # sees no verdict.
+      - name: Create the review user
+        run: |
+          useradd --system --user-group --create-home --home-dir /home/argus-review --shell /usr/sbin/nologin argus-review
+          git config --file /home/argus-review/.gitconfig --add safe.directory "$PWD"
+          git config --file /home/argus-review/.gitconfig --add safe.directory "$PWD/pr"
+          chown root:root /home/argus-review/.gitconfig
+          chmod 0644 /home/argus-review/.gitconfig
+          chmod -R a+rX .
+          d="$PWD"
+          while [ "$d" != / ]; do chmod a+x "$d"; d="$(dirname "$d")"; done
+          as_review() { setpriv --reuid=argus-review --regid=argus-review --clear-groups --no-new-privs -- "$@"; }
+          as_review test -r .review/pr.diff
+          as_review test -x pr
+          denied="$(as_review cat "/proc/$$/environ" 2>&1 >/dev/null || true)"
+          case "$denied" in
+            *"Permission denied"*) echo "argus-review cannot read the environ of the step shell" ;;
+            *) echo "argus-review can read the environ of the step shell, or the check did not run: $denied" >&2; exit 1 ;;
+          esac
+
       # The only step that holds the Claude credential, and it holds nothing
       # else: env -i drops the job token and every variable the runner injected.
-      # --restricted removes Bash, WebFetch and every code-running tool and
-      # confines Read/Grep/Glob to this workspace. Always exits 0 so the post
-      # step can report a failed run on the PR instead of failing silently.
+      # setpriv then runs claude as argus-review, which cannot read the
+      # environ of this root shell (INFRA-391). --restricted removes Bash,
+      # WebFetch and every code-running tool and confines Read/Grep/Glob to
+      # this workspace. The shell opens the redirects as root before setpriv,
+      # so argus-review needs no write access to .review/. Always exits 0 so
+      # the post step can report a failed run on the PR instead of failing
+      # silently.
       #
       # The prompt goes to claude on stdin, never in argv (INFRA-358). Linux
       # limits one argument to 128 KiB, and a longer prompt stopped the step
@@ -246,8 +282,9 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           set +e
-          env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 \
+          env -i HOME=/home/argus-review PATH="$PATH" LANG=C.UTF-8 \
             CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_CODE_OAUTH_TOKEN" \
+            setpriv --reuid=argus-review --regid=argus-review --clear-groups --no-new-privs -- \
             claude -p \
               --restricted \
               --permission-mode dontAsk \
