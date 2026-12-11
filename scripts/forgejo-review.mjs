@@ -38,8 +38,8 @@ import { createHash, randomBytes } from "node:crypto";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // The re-review label of the retired claude-review.yml. No workflow reads it
-// now (INFRA-289); scripts/review-pipeline-metrics.mjs still counts it in old
-// timelines, and scripts/forgejo-review-setup.mjs still provisions it.
+// now (INFRA-289), and no script creates it (INFRA-378).
+// scripts/review-pipeline-metrics.mjs still counts it in old timelines.
 export const REVIEW_LABEL = "claude-review";
 // Past this many inline comments the review stops being readable; the rest go
 // in the body.
@@ -414,17 +414,22 @@ export const REVIEW_ACTIONS = ["opened", "reopened", "synchronize", "edited"];
 export const DRAFT_PREFIXES = ["WIP:", "[WIP]"];
 export const VERDICTS = ["clean", "blocked", "human", "incomplete"];
 
-// Anything that reads as the marker's name: "argus-verdict", "Argus Verdict",
-// "argus\u200bverdict". Model text must never hold one, so only the post step's
-// own marker line can.
-const MARKER_TEXT = /argus[\W_]*verdict/gi;
+// Anything that reads as the start of a marker: an HTML comment opener, then
+// the marker's name in any spelling ("argus-verdict", "Argus Verdict",
+// "argus\u200bverdict"). Model text must never hold one, so only the post
+// step's own marker line can. The bare name is not a marker: a review must
+// be able to name argus-verdict.yml (INFRA-352).
+const MARKER_OPENER = /<!--\s*argus[\W_]*verdict/gi;
 
 /**
- * Model text with every marker-shaped word removed, and every HTML comment
- * opener escaped: an unclosed "<!--" in a finding would hide the rest of the
+ * Model text with every HTML comment opener escaped. A marker starts with
+ * "<!--", so no model text can start one, and parseMarker() counts the
+ * openers. An unclosed "<!--" in a finding would also hide the rest of the
  * review from people, though not from the gate, which reads the raw text.
+ * The marker's name stays as it is (INFRA-352). The function's own name is
+ * from INFRA-289: it removes no text now.
  */
-export const stripMarkerText = (s) => String(s ?? "").replace(MARKER_TEXT, "[marker text removed]").replace(/<!--/g, "&lt;!--");
+export const stripMarkerText = (s) => String(s ?? "").replace(/<!--/g, "&lt;!--");
 
 /** A title without the gate's escalation prefix. */
 export const withoutGatePrefix = (title) => {
@@ -534,12 +539,14 @@ const MARKER_LINE = new RegExp(
 
 /**
  * A review body -> the marker's fields, or null. Null unless the body holds
- * the marker name exactly once, and that once is a well-formed marker on the
- * last line. The caller still checks the review's author and commit_id.
+ * exactly one marker opener, and that one starts a well-formed marker on the
+ * last line. The bare name does not count (INFRA-352): the post step escapes
+ * every "<!--" in model text, so only its own line can open a marker. The
+ * caller still checks the review's author and commit_id.
  */
 export function parseMarker(body) {
   const text = String(body ?? "").replace(/\r\n?/g, "\n").trimEnd();
-  if ((text.match(MARKER_TEXT) ?? []).length !== 1) return null;
+  if ((text.match(MARKER_OPENER) ?? []).length !== 1) return null;
   const m = MARKER_LINE.exec(text.slice(text.lastIndexOf("\n") + 1));
   if (!m) return null;
   const [, engine, verdict, blast, ...rest] = m;
@@ -550,11 +557,10 @@ export function parseMarker(body) {
 }
 
 /**
- * A review payload with marker-shaped text stripped from the body and every
- * inline comment body, and the marker appended as the body's last line. A
- * comment's path stays as it is: buildReview() anchors a comment only on a
- * path in the diff, and the gate reads only the review body. A stripped path
- * breaks every inline comment on argus-verdict.yml.
+ * A review payload with every "<!--" escaped in the body and in every inline
+ * comment body, and the marker appended as the body's last line. A comment's
+ * path stays as it is: buildReview() anchors a comment only on a path in the
+ * diff, and the gate reads only the review body.
  */
 export const sealReview = (payload, marker) => ({
   ...payload,
