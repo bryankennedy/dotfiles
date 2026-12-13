@@ -490,6 +490,16 @@
           # Settings > Terminal > Selection > Copy on Selection. A selection in
           # a terminal goes to the clipboard with no copy key.
           "Workspace.terminalCopyOnSelect" = true;
+          # Settings > Terminal > Typography > Terminal font and Font size.
+          # The same font and size that Ghostty shows, so a Rex pane and a
+          # Ghostty window look the same. The value is the family name.
+          # Ghostty gets 0xProto from ~/.config/ghostty/font.ghostty, the
+          # untracked override that ghostty-font writes. The tracked Ghostty
+          # config names Monaco. After `ghostty-font reset`, or a new choice
+          # there, change this value to match. The font-0xproto cask in the
+          # casks list installs the font.
+          "Workspace.terminalFontName" = "0xProto";
+          "Workspace.terminalFontPointSize" = 16.0;
         };
       };
 
