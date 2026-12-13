@@ -478,6 +478,19 @@
         CustomUserPreferences.NSGlobalDomain.NSUserKeyEquivalents = {
           "Minimize All" = "^~$@m";
         };
+
+        # Rex terminal (the rex package in docs/STRUCTURE.md). Rex keeps the
+        # settings of its app in this preferences domain, not in init.lua, so
+        # stow cannot carry them. Each key here is one row of the Settings
+        # window of Rex. Rex does not document the key names. They come from
+        # the app itself, so check them again after a major Rex release.
+        # Rex reads these keys when it starts. After a switch changes one,
+        # quit Rex and open it again.
+        CustomUserPreferences."com.superlogical.rex" = {
+          # Settings > Terminal > Selection > Copy on Selection. A selection in
+          # a terminal goes to the clipboard with no copy key.
+          "Workspace.terminalCopyOnSelect" = true;
+        };
       };
 
       # Accessibility: hold Control and scroll to zoom.
@@ -530,7 +543,7 @@
         # bin, nvim and claude were stowed by hand and never declared here, which
         # is how ~/.claude/commands became an unmanaged fold into the repo. The
         # list is only a source of truth if it is complete.
-        /usr/bin/sudo -Hu bk ${pkgs.stow}/bin/stow -R --no-folding -v -d /Users/bk/src/dotfiles -t /Users/bk ghostty wezterm karabiner zsh vim git starship aerospace gemini cursor tmux herdr claude nvim bin || echo "postActivation: stow reported a conflict; run it by hand to see which file" >&2
+        /usr/bin/sudo -Hu bk ${pkgs.stow}/bin/stow -R --no-folding -v -d /Users/bk/src/dotfiles -t /Users/bk ghostty wezterm karabiner zsh vim git starship aerospace gemini cursor tmux herdr rex claude nvim bin || echo "postActivation: stow reported a conflict; run it by hand to see which file" >&2
         # Point this checkout's git hooks at the tracked .githooks/, whose
         # pre-commit runs gitleaks (installed above) over staged changes. This
         # repo is public, so a secret has to be stopped before it is committed,

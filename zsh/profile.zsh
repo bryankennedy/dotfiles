@@ -22,6 +22,7 @@ fi
 
 # Path Configuration. Each line prepends, so the LAST one wins; the order
 # below ends up as: ~/.local/bin, ~/.bun/bin, nix, ~/go/bin, ~/bin, Homebrew.
+# In a Rex terminal, the folder of the Rex CLI comes before all of them.
 export PATH="$HOME/bin:$PATH"
 export PATH="$HOME/go/bin:$PATH"
 
@@ -46,6 +47,16 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 # install lives here (nix-darwin/flake.nix postActivation) and must win over
 # Homebrew and nix for the same name.
 export PATH="$HOME/.local/bin:$PATH"
+
+# Rex CLI. When Rex opens a terminal, it puts the folder of its `rex` binary
+# first on PATH and exports REX_BIN_DIR. nix-darwin then sets PATH again from
+# a fixed list as the shell starts, so the folder is lost. This block puts it
+# back, ahead of every entry above. Rex's agent skill and its SessionStart
+# hooks call `rex` by name, and the hooks hide a "command not found" error.
+# Outside Rex the variable is empty, and PATH does not change.
+if [[ -n "$REX_BIN_DIR" ]]; then
+    export PATH="$REX_BIN_DIR:$PATH"
+fi
 
 # Default editor (used by git, crontab, etc.)
 export EDITOR="vim"
