@@ -500,6 +500,11 @@
           # casks list installs the font.
           "Workspace.terminalFontName" = "0xProto";
           "Workspace.terminalFontPointSize" = 16.0;
+          # Settings > Interface > Appearance > Color Scheme. Rex follows the
+          # light or dark appearance of macOS, as Ghostty does. The theme for
+          # each appearance is data, which this block cannot write, so
+          # scripts/rex-themes.mjs writes it in postActivation below.
+          "Workspace.appearance" = "system";
         };
       };
 
@@ -526,6 +531,14 @@
           || echo "postActivation: could not add rapportd to the firewall list" >&2
         /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp /usr/libexec/rapportd >/dev/null || echo "postActivation: could not allow incoming connections for rapportd; AirDrop from the phone will fail" >&2
         ${pkgs.bash}/bin/bash ${./scripts/spotlight-option-space-hotkey.sh}
+        # Rex themes: copy two Ghostty themes into Rex and select them, so a
+        # Rex pane has the colors of a Ghostty window in light and in dark
+        # appearance. The two names must be the names in the `theme =` line of
+        # ghostty/.config/ghostty/config; tests/nix-darwin/rex-themes.test.js
+        # fails when they differ. The script reads the theme files from the
+        # Ghostty cask, and it changes only the entries for these two themes.
+        # Rex reads the result when it starts.
+        /usr/bin/sudo -Hu bk ${bun}/bin/bun ${./scripts/rex-themes.mjs} --light Dawnfox --dark Nightfox || echo "postActivation: rex-themes could not write the Rex themes" >&2
         # Link this repo's dotfiles into $HOME via GNU Stow. This package list is
         # the canonical source of truth for what gets stowed — docs/STRUCTURE.md
         # describes each package but does NOT re-list the tokens, to avoid drift.
