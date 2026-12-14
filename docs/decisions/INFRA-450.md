@@ -18,3 +18,15 @@
 - It does not run `rex skill setup`. That command adds a hook to the agent settings, and the owner decides that for each machine.
 
 **Session restore.** Rex saves its sessions and restores them when the server starts. No other tool is needed for that. The action only fills in what the server did not restore.
+
+**The Rex app has its own host list.** Rex 1.0.0 has two host lists. The `rex` command keeps one, and `rex-up` fills it. The app keeps the other, in Settings > Remote Hosts, and it shows the sessions of those hosts only. The app copies a host that it adds into the list of the command. It does not read that list. So the hosts that `rex-up` registered did not show in the app. This was found on 2026-12-14, after the first rollout.
+
+`bin/bin/rex-app-hosts` copies in the other direction. It adds each host of `rex hosts list` that the app does not have.
+
+- **Where the app keeps the list.** The preferences domain `com.superlogical.rex`, key `RexSync.servers`: a JSON object as data, with a format version and a list of records. Rex does not document it. The record form was read from a host that the owner added by hand. The script refuses to write when the format version is not 1.
+- **Why the app must not run.** The app writes the key again each time it connects to a host, so a write beside a running app is lost. The script asks the owner to quit the app, waits, writes, and opens the app again. The Rex server keeps each session while the app is closed.
+- **One host, not two.** A new record gets the id that the host has in `rex hosts`. The app then sees the host of the command as its own. A host is in the app already when a record has its id or one of its addresses, so a host that the owner added by hand, with any name, stays as it is.
+- **Only add.** The script never changes or removes a record. Before a write, it saves the old list to `~/.config/rex/app-hosts.backup.json`.
+- **A host must answer.** A record holds two ids that the host reports. A host that does not answer is left for a later run.
+
+For the same reason, `rex-up` now takes a host of `fleet.json` as registered when Rex has its label or its endpoint, and it checks a machine one time when two hosts have one endpoint.

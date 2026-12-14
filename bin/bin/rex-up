@@ -25,6 +25,9 @@
 //
 // The script uses server actions only, so the Rex app does not need Remote
 // Control. It never removes a host or a session.
+//
+// The Rex app has a host list of its own. bin/bin/rex-app-hosts adds the
+// registered hosts to it.
 
 import { existsSync, readFileSync } from "node:fs";
 import { execFile } from "node:child_process";
@@ -83,10 +86,13 @@ export function registeredHosts(json) {
 /**
  * What to do for each host of fleet.json.
  * Returns { add: [{label, endpoint}], differ: [labels] }. Labels compare
- * without case, as Rex compares them.
+ * without case, as Rex compares them. A host is registered when Rex has its
+ * label or its endpoint. The Rex app registers a host that the owner adds
+ * there, with the name that the owner gave it, so the endpoint also counts.
  */
 export function hostPlan(fleet, registered) {
   const byLabel = new Map(registered.map((h) => [String(h.label).toLowerCase(), h]));
+  const endpoints = new Set(registered.flatMap((h) => h.endpoints));
   const add = [];
   const differ = [];
   for (const h of list(fleet?.hosts)) {
@@ -94,10 +100,24 @@ export function hostPlan(fleet, registered) {
       throw new Error("each host of fleet.json needs a `label` and an `endpoint`");
     }
     const have = byLabel.get(h.label.toLowerCase());
-    if (!have) add.push({ label: h.label, endpoint: h.endpoint });
-    else if (!have.endpoints.includes(h.endpoint)) differ.push(h.label);
+    if (have) {
+      if (!have.endpoints.includes(h.endpoint)) differ.push(h.label);
+    } else if (!endpoints.has(h.endpoint)) add.push({ label: h.label, endpoint: h.endpoint });
   }
   return { add, differ };
+}
+
+/**
+ * The registered hosts with each machine one time. Two hosts with one
+ * endpoint are one machine, and the first one in the list stays.
+ */
+export function uniqueMachines(registered) {
+  const seen = new Set();
+  return registered.filter((h) => {
+    if (h.endpoints.some((e) => seen.has(e))) return false;
+    for (const e of h.endpoints) seen.add(e);
+    return true;
+  });
 }
 
 function findRex() {
@@ -157,9 +177,13 @@ async function main(argv) {
   }
 
   // 2. Create the sessions that are missing on each machine.
-  let targets = ["local", ...registered.map((h) => h.label)];
+  const names = registered.map((h) => h.label);
+  let targets = ["local", ...uniqueMachines(registered).map((h) => h.label)];
   if (opts.only) {
-    const unknown = opts.only.filter((n) => !targets.includes(n));
+    // A name that --only gives is used as it is, also for a second name of
+    // one machine.
+    const unknown = opts.only.filter((n) => n !== "local" && !names.includes(n));
+    targets = ["local", ...names];
     if (unknown.length) throw new Error(`not a registered host: ${unknown.join(", ")}`);
     targets = targets.filter((t) => opts.only.includes(t));
   }

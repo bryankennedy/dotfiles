@@ -1,0 +1,296 @@
+#!/usr/bin/env bun
+// rex-app-hosts — add each registered Rex host to the host list of the Rex
+// app on this Mac.
+//
+// Rex has two host lists. The `rex` command keeps one (`rex hosts list`),
+// and bin/bin/rex-up fills it. The Rex app keeps its own list (Settings >
+// Remote Hosts), and it shows the sessions of those hosts only. The app
+// copies a host that it adds into the list of the command, but it does not
+// read that list. This script copies in the other direction.
+//
+// The app keeps its list in the macOS preferences domain com.superlogical.rex,
+// in the key RexSync.servers. The value is a JSON object as data. Rex does
+// not document this format. It was read from the value that Rex 1.0.0 stored
+// after a host was added by hand, so check it again after a major Rex
+// release: add a host by hand, and compare its record with --dry-run --json.
+// The script refuses to write when the stored format version is not 1.
+//
+// The app writes the key again each time it connects to a host. So the
+// script writes only while the app does not run. When the app runs, the
+// script asks the owner to quit it, waits, writes, and opens the app again.
+// The Rex server keeps each session while the app is closed.
+//
+// The script only adds. It never changes or removes a record of the app. A
+// host is in the app already when a record has its id or one of its
+// addresses. A new record gets the id that the host has in `rex hosts`, so
+// the app and the command see one host, not two.
+//
+// Usage:
+//   rex-app-hosts              add the hosts that the app does not have
+//   rex-app-hosts --dry-run    show what it would add, and change nothing
+//   rex-app-hosts --json       with --dry-run: print the records
+//   rex-app-hosts --no-wait    stop with exit 3 when the app runs
+//   rex-app-hosts --no-open    do not open the app after the write
+//   rex-app-hosts --help       show this summary
+//
+// No address is in this file. Each one comes from `rex hosts list`.
+
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+
+const pexec = promisify(execFile);
+
+const USAGE = `usage: rex-app-hosts [--dry-run [--json]] [--no-wait] [--no-open] [--help]`;
+export const DOMAIN = "com.superlogical.rex";
+export const KEY = "RexSync.servers";
+export const FORMAT_VERSION = 1;
+// The app takes these address forms in "Add Remote Host…".
+const APP_SCHEMES = /^(ssh|https?):\/\//;
+// An ssh:// host can need a few seconds to start its server.
+const TIMEOUT = "30s";
+const WAIT_SECONDS = 600;
+const MAC_SERVER =
+  "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
+
+/** The flags of the command line. Throws on a flag that it does not know. */
+export function parseArgs(argv) {
+  const opts = { dryRun: false, json: false, wait: true, open: true, help: false };
+  for (const a of argv) {
+    if (a === "--dry-run") opts.dryRun = true;
+    else if (a === "--json") opts.json = true;
+    else if (a === "--no-wait") opts.wait = false;
+    else if (a === "--no-open") opts.open = false;
+    else if (a === "--help" || a === "-h") opts.help = true;
+    else throw new Error(`unknown argument ${a}`);
+  }
+  if (opts.json && !opts.dryRun) throw new Error("--json needs --dry-run");
+  return opts;
+}
+
+const list = (v) => (Array.isArray(v) ? v : []);
+
+/** The hosts in the output of `rex hosts list --json`: [{ id, label, endpoints }]. */
+export function registeredHosts(json) {
+  return list(json?.hosts).map((h) => ({
+    id: h.host?.id,
+    label: h.host?.label,
+    endpoints: list(h.host?.endpoints),
+  }));
+}
+
+/** The value of a key in the XML that `defaults export` prints, or null. */
+export function plistValue(xml, key, type) {
+  const esc = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = new RegExp(`<key>${esc}</key>\\s*<${type}>([\\s\\S]*?)</${type}>`).exec(xml);
+  return m ? m[1] : null;
+}
+
+/**
+ * The stored list from the base64 text of the data value. A key that the app
+ * did not write yet gives an empty list. Any other format stops the script,
+ * so it never writes over a value that it cannot read.
+ */
+export function parseStore(base64) {
+  if (base64 === null) return { formatVersion: FORMAT_VERSION, records: [] };
+  const value = JSON.parse(Buffer.from(base64.replace(/\s+/g, ""), "base64").toString("utf8"));
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${KEY} is not an object`);
+  }
+  if (value.formatVersion !== FORMAT_VERSION) {
+    throw new Error(
+      `${KEY} has the format version ${JSON.stringify(value.formatVersion)}, and this script knows only ${FORMAT_VERSION}`,
+    );
+  }
+  if (!Array.isArray(value.records)) throw new Error(`${KEY} has no list of records`);
+  return value;
+}
+
+/**
+ * The id that the app uses for a host of `rex hosts`. The command writes
+ * host:<uuid> in lower case, and the app writes the same uuid in upper case.
+ * A host with any other id gets a new one.
+ */
+export function appId(hostId, fresh = randomUUID) {
+  const m = /^host:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(String(hostId ?? ""));
+  return (m ? m[1] : fresh()).toUpperCase();
+}
+
+/**
+ * The hosts that the app does not have.
+ * Returns { add: [host], skip: [{ label, why }] }. A host is in the app when
+ * a record has its id or one of its addresses.
+ */
+export function plan(hosts, store) {
+  const ids = new Set(store.records.map((r) => String(r.id).toUpperCase()));
+  const locators = new Set(store.records.flatMap((r) => list(r.locators)));
+  const add = [];
+  const skip = [];
+  for (const h of hosts) {
+    const endpoints = h.endpoints.filter((e) => APP_SCHEMES.test(e));
+    if (typeof h.label !== "string" || !h.label) continue;
+    if (!endpoints.length) {
+      skip.push({ label: h.label, why: "it has no ssh, http or https address" });
+      continue;
+    }
+    const id = appId(h.id, () => "");
+    if ((id && ids.has(id)) || endpoints.some((e) => locators.has(e))) continue;
+    // Two hosts of the command with one address give one record.
+    for (const e of endpoints) locators.add(e);
+    add.push({ ...h, endpoints });
+  }
+  return { add, skip };
+}
+
+/** One record of the app, in the form that Rex 1.0.0 stores. */
+export function record(host, status, fresh = randomUUID) {
+  return {
+    acceptsAnonymousClients: false,
+    icon: "cloud",
+    id: appId(host.id, fresh),
+    lastHostID: status.host_id,
+    lastInstanceID: status.instance_id,
+    locators: host.endpoints,
+    name: host.label,
+  };
+}
+
+/** True when the output of `ps -axo comm=` holds the Rex app. */
+export function appRuns(psOutput) {
+  return psOutput.split("\n").some((line) => line.trim().endsWith("/Rex.app/Contents/MacOS/Rex"));
+}
+
+function findRex() {
+  if (process.env.REX_UP_REX) return process.env.REX_UP_REX;
+  const onPath = Bun.which("rex");
+  if (onPath) return onPath;
+  const candidates = [
+    process.env.REX_BIN_DIR && join(process.env.REX_BIN_DIR, "rex"),
+    join(homedir(), MAC_SERVER),
+  ].filter(Boolean);
+  const found = candidates.find((p) => existsSync(p));
+  if (!found) throw new Error("no rex command on PATH, in REX_BIN_DIR, or in the Rex app");
+  return found;
+}
+
+async function main(argv) {
+  const opts = parseArgs(argv);
+  if (opts.help) {
+    console.log(USAGE);
+    return 0;
+  }
+  // The tests replace these commands with stubs.
+  const rex = findRex();
+  const defaults = process.env.REX_APP_HOSTS_DEFAULTS || "/usr/bin/defaults";
+  const ps = process.env.REX_APP_HOSTS_PS || "/bin/ps";
+  const opener = process.env.REX_APP_HOSTS_OPEN || "/usr/bin/open";
+  const backup = process.env.REX_APP_HOSTS_BACKUP || join(homedir(), ".config/rex/app-hosts.backup.json");
+  const waitSeconds = Number(process.env.REX_APP_HOSTS_WAIT ?? WAIT_SECONDS);
+
+  const firstLine = (err) => String(err.stderr || err.message).trim().split("\n")[0];
+  const readStore = async () => {
+    // The export is empty when Rex did not write the domain yet.
+    const { stdout } = await pexec(defaults, ["export", DOMAIN, "-"], { maxBuffer: 64 << 20 });
+    return parseStore(plistValue(stdout, KEY, "data"));
+  };
+  const running = async () => appRuns((await pexec(ps, ["-axo", "comm="], { maxBuffer: 16 << 20 })).stdout);
+
+  const { stdout: hostsOut } = await pexec(rex, ["hosts", "list", "--json"], { maxBuffer: 16 << 20 });
+  const hosts = registeredHosts(JSON.parse(hostsOut));
+  let store = await readStore();
+  let { add, skip } = plan(hosts, store);
+  for (const s of skip) console.warn(`! ${s.label}: not added, because ${s.why}`);
+  if (!add.length) {
+    console.log(`rex-app-hosts: the app has each host (${store.records.length} in its list)`);
+    return 0;
+  }
+
+  // Each record holds the ids that the host reports, as the app stores them
+  // after a connection. A host that does not answer is left for a later run.
+  const records = [];
+  let failed = 0;
+  await Promise.all(
+    add.map(async (h) => {
+      try {
+        const { stdout } = await pexec(
+          rex,
+          ["-S", h.label, "--timeout", TIMEOUT, "api", "call", "server.status"],
+          { maxBuffer: 16 << 20 },
+        );
+        const status = JSON.parse(stdout);
+        if (typeof status.host_id !== "string" || typeof status.instance_id !== "string") {
+          throw new Error("server.status gave no host_id and instance_id");
+        }
+        records.push(record(h, status));
+      } catch (err) {
+        console.error(`! ${h.label}: not added, because it did not answer: ${firstLine(err)}`);
+        failed++;
+      }
+    }),
+  );
+  records.sort((a, b) => a.name.localeCompare(b.name));
+  if (!records.length) return 1;
+
+  if (opts.dryRun) {
+    if (opts.json) console.log(JSON.stringify(records, null, 2));
+    else for (const r of records) console.log(`+ ${r.name}: would add the host to the app`);
+    return failed ? 1 : 0;
+  }
+
+  if (await running()) {
+    if (!opts.wait) {
+      console.error("rex-app-hosts: the Rex app runs, and it would write over the change. Quit it first.");
+      return 3;
+    }
+    console.log(`rex-app-hosts: ${records.length} host(s) to add: ${records.map((r) => r.name).join(", ")}`);
+    console.log("rex-app-hosts: quit the Rex app now (Cmd+Q). The sessions stay alive.");
+    console.log("rex-app-hosts: the script then writes the list and opens the app again.");
+    const until = Date.now() + waitSeconds * 1000;
+    while (await running()) {
+      if (Date.now() > until) {
+        console.error(`rex-app-hosts: the Rex app still runs after ${waitSeconds} seconds. Nothing was written.`);
+        return 3;
+      }
+      await Bun.sleep(500);
+    }
+    // The app can write the key as it quits, so read it again.
+    await Bun.sleep(1000);
+    store = await readStore();
+  }
+
+  // Keep only a record that the fresh list still lacks.
+  const ids = new Set(store.records.map((r) => String(r.id).toUpperCase()));
+  const locators = new Set(store.records.flatMap((r) => list(r.locators)));
+  const fresh = records.filter((r) => !ids.has(r.id) && !r.locators.some((l) => locators.has(l)));
+  if (fresh.length) {
+    mkdirSync(dirname(backup), { recursive: true });
+    writeFileSync(backup, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600 });
+    chmodSync(backup, 0o600);
+    const next = { ...store, records: [...store.records, ...fresh] };
+    const hex = Buffer.from(JSON.stringify(next), "utf8").toString("hex");
+    await pexec(defaults, ["write", DOMAIN, KEY, "-data", hex]);
+    const written = await readStore();
+    if (written.records.length !== next.records.length) {
+      throw new Error(`the write did not hold: ${written.records.length} records, not ${next.records.length}`);
+    }
+    for (const r of fresh) console.log(`+ ${r.name}: added the host to the app`);
+    console.log(`rex-app-hosts: the list before the change is in ${backup}`);
+  } else {
+    console.log("rex-app-hosts: the app added each host itself. Nothing was written.");
+  }
+  if (opts.open) await pexec(opener, ["-a", "Rex"]);
+  return failed ? 1 : 0;
+}
+
+if (import.meta.main) {
+  try {
+    process.exit(await main(process.argv.slice(2)));
+  } catch (err) {
+    console.error(`rex-app-hosts: ${err.message}`);
+    console.error(USAGE);
+    process.exit(2);
+  }
+}

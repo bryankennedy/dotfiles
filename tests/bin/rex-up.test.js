@@ -17,6 +17,7 @@ import {
   parseArgs,
   registeredHosts,
   sessionLabels,
+  uniqueMachines,
 } from "../../bin/bin/rex-up";
 
 const SCRIPT = join(ROOT, "bin/bin/rex-up");
@@ -218,6 +219,28 @@ describe("the pure parts", () => {
   test("hostPlan compares labels without case", () => {
     const registered = [{ label: "VM-A", endpoints: [HOST.endpoint] }];
     expect(hostPlan({ hosts: [HOST] }, registered)).toEqual({ add: [], differ: [] });
+  });
+
+  // The Rex app registers a host that the owner adds there, with the name
+  // that the owner gave it. That host must not get a second entry.
+  test("hostPlan takes a host as registered when Rex has its endpoint under another label", () => {
+    const registered = [{ label: "my-name", endpoints: [HOST.endpoint] }];
+    expect(hostPlan({ hosts: [HOST] }, registered)).toEqual({ add: [], differ: [] });
+  });
+
+  test("hostPlan reports a label that Rex has with another endpoint", () => {
+    const registered = [{ label: "vm-a", endpoints: ["ssh://user@192.0.2.99"] }];
+    expect(hostPlan({ hosts: [HOST] }, registered)).toEqual({ add: [], differ: ["vm-a"] });
+  });
+
+  test("uniqueMachines keeps the first of two hosts with one endpoint", () => {
+    const registered = [
+      { label: "my-name", endpoints: [HOST.endpoint] },
+      { label: "vm-a", endpoints: [HOST.endpoint] },
+      { label: "vm-b", endpoints: ["ssh://user@192.0.2.11"] },
+      { label: "no-endpoint", endpoints: [] },
+    ];
+    expect(uniqueMachines(registered).map((h) => h.label)).toEqual(["my-name", "vm-b", "no-endpoint"]);
   });
 
   test("hostPlan refuses a host with no endpoint", () => {
