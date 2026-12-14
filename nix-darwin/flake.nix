@@ -510,6 +510,22 @@
           # shader file that the Ghostty config names does not exist, so
           # Ghostty shows no trail.
           "Workspace.terminalCursorStyle" = "block";
+          # Settings > Notifications > Program Activity. A program in a Rex
+          # terminal, such as a coding agent, reports a status: working,
+          # blocked, error or done. With these three keys Rex sends a macOS
+          # notification when it is in the background, plays a sound, and
+          # shows a count on its Dock icon. Herdr does the same with its
+          # system toast and its sound. The switches for each status are
+          # data, so scripts/rex-activity.mjs writes them in postActivation
+          # below. Rex has no rule for a command that only runs for a long
+          # time, as `notify-on-command-finish` is in Ghostty.
+          "Workspace.showsProgramActivityNotifications" = true;
+          "Workspace.playsProgramActivitySounds" = true;
+          "Workspace.showsProgramActivityDockBadge" = true;
+          # Settings > Notifications > System Notifications > Terminal
+          # notifications. A program can send a notification of its own with
+          # OSC 9 or OSC 777, as it can in Ghostty.
+          "Workspace.allowsTerminalNotifications" = true;
         };
       };
 
@@ -544,6 +560,12 @@
         # Ghostty cask, and it changes only the entries for these two themes.
         # Rex reads the result when it starts.
         /usr/bin/sudo -Hu bk ${bun}/bin/bun ${./scripts/rex-themes.mjs} --light Dawnfox --dark Nightfox || echo "postActivation: rex-themes could not write the Rex themes" >&2
+        # Rex program activity: for the blocked, error and done statuses,
+        # turn on the tab mark, the notification, the sound and the Dock
+        # badge. The script keeps the sound that the owner chose for a
+        # status, and it does not touch the working status. Rex reads the
+        # result when it starts.
+        /usr/bin/sudo -Hu bk ${bun}/bin/bun ${./scripts/rex-activity.mjs} || echo "postActivation: rex-activity could not write the Rex status settings" >&2
         # Link this repo's dotfiles into $HOME via GNU Stow. This package list is
         # the canonical source of truth for what gets stowed — docs/STRUCTURE.md
         # describes each package but does NOT re-list the tokens, to avoid drift.
