@@ -505,6 +505,13 @@
           # each appearance is data, which this block cannot write, so
           # scripts/rex-themes.mjs writes it in postActivation below.
           "Workspace.appearance" = "system";
+          # Settings > Terminal > Cursor > Cursor style. A block cursor, as
+          # `cursor-style = block` gives in Ghostty. The other values are
+          # "bar" and "underline". Force style stays off, so a program can
+          # still change the shape. The cursor shader stays off too: the
+          # shader file that the Ghostty config names does not exist, so
+          # Ghostty shows no trail.
+          "Workspace.terminalCursorStyle" = "block";
         };
       };
 
