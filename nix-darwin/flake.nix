@@ -404,7 +404,6 @@
           "neovide-app"
           "nikitabobko/tap/aerospace"
           "obsidian"
-          "ollama-app"
           "raspberry-pi-imager"
           "shottr"
           "tailscale-app"
@@ -427,7 +426,6 @@
           "Brother P-touch Editor" = 1453365242;
           ColorSlurp = 1287239339;
           "Copy 'Em" = 876540291;
-          "Draw Things" = 6444050820;
         };
       };
       # --- HOMEBREW CONFIGURATION END ---
