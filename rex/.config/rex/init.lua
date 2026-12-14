@@ -44,3 +44,132 @@ rex.bind("repeat/shift+left", "pane.resize", { amount = 5, direction = "left" })
 rex.bind("repeat/shift+right", "pane.resize", { amount = 5, direction = "right" })
 rex.bind("repeat/shift+up", "pane.resize", { amount = 5, direction = "up" })
 rex.bind("repeat/shift+down", "pane.resize", { amount = 5, direction = "down" })
+
+-- Default sessions (INFRA-450).
+--
+-- The `bootstrap` action creates each default session that the server does
+-- not have. It finds a session by its label, so a second run creates nothing.
+-- Run it with `rex do bootstrap`. Use `rex do bootstrap dry_run=true` to see
+-- what it would create. `file=PATH` reads another list, for a test.
+-- bin/bin/rex-up runs it on this machine and on each
+-- registered host.
+--
+-- The list of sessions is not in this file, because it is different on each
+-- machine. The action reads it from sessions.json in the Rex config
+-- directory. That file is not tracked here. A machine with no such file gets
+-- one session, `scratch`. The file has this form:
+--
+--   { "sessions": [
+--       { "label": "agent", "kind": "agent", "cwd": "~/src/app" },
+--       { "label": "ops", "kind": "shell" } ] }
+--
+-- A session has one window. The kind sets what the window holds:
+--   shell  one terminal.
+--   agent  two terminals side by side. The left one starts Claude Code.
+-- Rex shows the status of an agent for each tab, so an agent session holds
+-- one agent only. `cwd` is optional, and the default is the home directory.
+--
+-- The action passes no environment and no secret to a terminal. Rex saves
+-- the command line of a program that it can resume as plain text.
+local SHELL_FLAVOR = "com.superlogical.terminal.shell"
+local SESSION_KINDS = { shell = true, agent = true }
+local DEFAULT_SESSIONS = { { label = "scratch", kind = "shell" } }
+
+local function sessions_file()
+  local dir = os.getenv("XDG_CONFIG_HOME")
+  if dir == nil or dir == "" then dir = os.getenv("HOME") .. "/.config" end
+  return dir .. "/rex/sessions.json"
+end
+
+-- The sessions that this machine must have. A file that is wrong stops the
+-- action with a message, so a bad list never creates a session.
+local function wanted_sessions(from)
+  local path = from or sessions_file()
+  local file = io.open(path, "r")
+  if file == nil then
+    if from ~= nil then error("could not read " .. path) end
+    return DEFAULT_SESSIONS
+  end
+  local text = file:read("*a")
+  file:close()
+  local ok, data = pcall(rex.json.decode, text)
+  if not ok or type(data) ~= "table" or type(data.sessions) ~= "table" then
+    error(path .. " must hold a JSON object with a `sessions` list")
+  end
+  local seen = {}
+  for i, s in ipairs(data.sessions) do
+    local where = path .. ": session " .. i
+    if type(s) ~= "table" or type(s.label) ~= "string" or s.label == "" or #s.label > 128 then
+      error(where .. " must have a `label` of 1 to 128 characters")
+    end
+    if not SESSION_KINDS[s.kind] then
+      error(where .. " (" .. s.label .. ") must have the `kind` shell or agent")
+    end
+    if s.cwd ~= nil and (type(s.cwd) ~= "string" or s.cwd == "") then
+      error(where .. " (" .. s.label .. ") has a `cwd` that is not a path")
+    end
+    if seen[s.label] then error(where .. " repeats the label " .. s.label) end
+    seen[s.label] = true
+  end
+  return data.sessions
+end
+
+-- Rex does not expand `~` in the directory of a new terminal, so a path
+-- such as ~/src/app becomes a full path here.
+local function full_path(path)
+  if path == "~" or path:sub(1, 2) == "~/" then
+    return os.getenv("HOME") .. path:sub(2)
+  end
+  return path
+end
+
+local function terminal(cwd, input)
+  local block = { flavor = SHELL_FLAVOR }
+  if cwd ~= nil or input ~= nil then
+    block.options = { cwd = cwd and full_path(cwd), initial_input = input }
+  end
+  return rex.layout.block(block)
+end
+
+local function session_layout(s)
+  if s.kind == "agent" then
+    -- The shell types the command, so Claude Code runs below an interactive
+    -- shell. When the agent stops, the terminal stays open.
+    return rex.layout.horizontal(0.5, terminal(s.cwd, "claude\n"), terminal(s.cwd))
+  end
+  return terminal(s.cwd)
+end
+
+rex.action({
+  name = "bootstrap",
+  title = "Create the Default Sessions",
+  description = "Creates each default session of this machine that is missing.",
+  category = "Sessions",
+  args = { dry_run = "boolean?", file = "string?" },
+  run = function(_, args)
+    local wanted = wanted_sessions(args.file)
+    local listed, err = rex.call("session.list")
+    if listed == nil then error("could not list the sessions: " .. tostring(err)) end
+    local present = {}
+    for _, s in ipairs(listed.sessions or {}) do present[s.label] = true end
+
+    local result = { expected = {}, missing = {}, created = {} }
+    for _, s in ipairs(wanted) do
+      table.insert(result.expected, s.label)
+      if not present[s.label] then
+        table.insert(result.missing, s.label)
+        if not args.dry_run then
+          local made, why = rex.call("session.create", {
+            label = s.label,
+            initial_windows = { { window_label = s.label, layout = session_layout(s) } },
+          })
+          if made == nil then
+            error("could not create the session " .. s.label .. ": " .. tostring(why))
+          end
+          table.insert(result.created, s.label)
+        end
+      end
+    end
+    return result
+  end,
+})

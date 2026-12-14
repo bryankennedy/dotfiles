@@ -30,6 +30,8 @@ The repository is structured so that running `stow <package>` from the root syml
   - **Agent setup.** `rex skill setup` installs the Rex skill and a `SessionStart` hook for Claude Code and Codex. Run it one time on a new Mac.
   - **The app.** Rex.app is a manual install with no Homebrew cask, and it updates itself.
 
+  `init.lua` also defines the `bootstrap` action (INFRA-450). It creates each default session that the server does not have, and it finds a session by its label, so a second run creates nothing. The session list of a machine is in `~/.config/rex/sessions.json`, which is not tracked here. A machine with no such file gets one session, `scratch`. `bin/bin/rex-up` runs the action on this Mac and on each host in `rex hosts list`, and only where a session is missing. It first registers each host of `~/.config/rex/fleet.json` that Rex does not have. The private infrastructure repository writes both files, and it installs the Rex server on each VM. `remote/install.sh` links `init.lua` on a VM. The script and the action use no client action, so the Rex app does not need Remote Control.
+
   `zsh/profile.zsh` puts the `rex` CLI back on `PATH` in a Rex terminal, because nix-darwin sets `PATH` again as each shell starts.
 
 ### Manual Stow (optional)

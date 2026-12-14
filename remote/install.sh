@@ -89,6 +89,16 @@ backup_and_link "$DOTFILES_DIR/nvim/.config/nvim/init.lua" "$HOME/.config/nvim/i
 green "\nTmux"
 backup_and_link "$DOTFILES_DIR/tmux/.tmux.conf" "$HOME/.tmux.conf"
 
+# --- Rex ------------------------------------------------------------------
+# The Rex server of this VM reads ~/.config/rex/init.lua (INFRA-450). The
+# file holds the key bindings and the `bootstrap` action, which creates the
+# default sessions that are missing. The private infrastructure repository
+# installs the server and writes sessions.json beside this link. On a VM with
+# no Rex server the link does nothing.
+green "\nRex"
+mkdir -p "$HOME/.config/rex"
+backup_and_link "$DOTFILES_DIR/rex/.config/rex/init.lua" "$HOME/.config/rex/init.lua"
+
 # --- Terminfo -------------------------------------------------------------
 # tmux sets default-terminal to tmux-256color, which propagates as TERM into
 # this VM over SSH. If the entry is missing, programs error with "unknown

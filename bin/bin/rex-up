@@ -1,0 +1,199 @@
+#!/usr/bin/env bun
+// rex-up — create the default Rex sessions that are missing, on this machine
+// and on each registered Rex host (INFRA-450).
+//
+// A Rex server keeps its sessions through a restart, so this script has work
+// only on a new machine, or after a session was closed. For each machine it
+// asks the `bootstrap` action of rex/.config/rex/init.lua which sessions the
+// machine must have, and compares that list with `rex ls --json`. It runs the
+// action only when a session is missing. The action finds a session by its
+// label, so a second run creates nothing.
+//
+// The list of hosts is not in this repository. It is the list that Rex
+// keeps (`rex hosts list`). When ~/.config/rex/fleet.json is there, the
+// script first registers each host of that file that Rex does not have. The
+// private infrastructure repository writes the file from its inventory:
+//
+//   { "hosts": [ { "label": "name", "endpoint": "ssh://user@host" } ] }
+//
+// Usage:
+//   rex-up                 create the sessions that are missing
+//   rex-up --dry-run       show what it would do, and change nothing
+//   rex-up --only a,b      use only the named machines (`local` is this one)
+//   rex-up --no-hosts      do not register hosts from fleet.json
+//   rex-up --help          show this summary
+//
+// The script uses server actions only, so the Rex app does not need Remote
+// Control. It never removes a host or a session.
+
+import { existsSync, readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const pexec = promisify(execFile);
+
+const USAGE = `usage: rex-up [--dry-run] [--only a,b] [--no-hosts] [--help]`;
+// An ssh:// host can need a few seconds to start its server.
+const TIMEOUT = "30s";
+const MAC_SERVER =
+  "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
+
+/** The flags of the command line. Throws on a flag that it does not know. */
+export function parseArgs(argv) {
+  const opts = { dryRun: false, only: null, hosts: true, help: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--dry-run") opts.dryRun = true;
+    else if (a === "--no-hosts") opts.hosts = false;
+    else if (a === "--help" || a === "-h") opts.help = true;
+    else if (a === "--only") {
+      const v = argv[++i];
+      if (!v) throw new Error("--only needs a list of names");
+      opts.only = v.split(",").map((s) => s.trim()).filter(Boolean);
+    } else throw new Error(`unknown argument ${a}`);
+  }
+  return opts;
+}
+
+/** A list from a value of the action. Rex writes an empty Lua list as {}. */
+export const list = (v) => (Array.isArray(v) ? v : []);
+
+/** The labels that are expected and not present, in the expected order. */
+export function missingLabels(expected, present) {
+  const have = new Set(present);
+  return list(expected).filter((l) => !have.has(l));
+}
+
+/** The session labels in the output of `rex ls --json`. */
+export function sessionLabels(json) {
+  const rows = Array.isArray(json) ? json : list(json?.sessions);
+  return rows.map((s) => s.label);
+}
+
+/** The hosts in the output of `rex hosts list --json`: [{ label, endpoints }]. */
+export function registeredHosts(json) {
+  return list(json?.hosts).map((h) => ({
+    label: h.host?.label,
+    endpoints: list(h.host?.endpoints),
+  }));
+}
+
+/**
+ * What to do for each host of fleet.json.
+ * Returns { add: [{label, endpoint}], differ: [labels] }. Labels compare
+ * without case, as Rex compares them.
+ */
+export function hostPlan(fleet, registered) {
+  const byLabel = new Map(registered.map((h) => [String(h.label).toLowerCase(), h]));
+  const add = [];
+  const differ = [];
+  for (const h of list(fleet?.hosts)) {
+    if (typeof h?.label !== "string" || typeof h?.endpoint !== "string") {
+      throw new Error("each host of fleet.json needs a `label` and an `endpoint`");
+    }
+    const have = byLabel.get(h.label.toLowerCase());
+    if (!have) add.push({ label: h.label, endpoint: h.endpoint });
+    else if (!have.endpoints.includes(h.endpoint)) differ.push(h.label);
+  }
+  return { add, differ };
+}
+
+function findRex() {
+  if (process.env.REX_UP_REX) return process.env.REX_UP_REX;
+  const onPath = Bun.which("rex");
+  if (onPath) return onPath;
+  const candidates = [
+    process.env.REX_BIN_DIR && join(process.env.REX_BIN_DIR, "rex"),
+    join(homedir(), MAC_SERVER),
+  ].filter(Boolean);
+  const found = candidates.find((p) => existsSync(p));
+  if (!found) throw new Error("no rex command on PATH, in REX_BIN_DIR, or in the Rex app");
+  return found;
+}
+
+async function main(argv) {
+  const opts = parseArgs(argv);
+  if (opts.help) {
+    console.log(USAGE);
+    return 0;
+  }
+  const rex = findRex();
+  // Runs rex and gives the parsed JSON of its output.
+  const run = async (target, args) => {
+    const server = target === "local" ? [] : ["-S", target];
+    const { stdout } = await pexec(rex, [...server, "--timeout", TIMEOUT, ...args, "--json"], {
+      maxBuffer: 16 << 20,
+    });
+    return stdout.trim() ? JSON.parse(stdout) : {};
+  };
+  const firstLine = (err) => String(err.stderr || err.message).trim().split("\n")[0];
+
+  let failed = 0;
+
+  // 1. Register the hosts of fleet.json that Rex does not have.
+  const fleetPath = process.env.REX_UP_FLEET || join(homedir(), ".config/rex/fleet.json");
+  let registered = registeredHosts(await run("local", ["hosts", "list"]));
+  if (opts.hosts && existsSync(fleetPath)) {
+    const { add, differ } = hostPlan(JSON.parse(readFileSync(fleetPath, "utf8")), registered);
+    for (const label of differ) {
+      console.warn(`! ${label}: the registered endpoint is not the one in fleet.json. Left as it is.`);
+    }
+    for (const { label, endpoint } of add) {
+      if (opts.dryRun) {
+        console.log(`+ ${label}: would register the host`);
+        continue;
+      }
+      try {
+        await pexec(rex, ["hosts", "add", label, endpoint]);
+        console.log(`+ ${label}: registered the host`);
+      } catch (err) {
+        console.error(`! ${label}: could not register the host: ${firstLine(err)}`);
+        failed++;
+      }
+    }
+    if (add.length && !opts.dryRun) registered = registeredHosts(await run("local", ["hosts", "list"]));
+  }
+
+  // 2. Create the sessions that are missing on each machine.
+  let targets = ["local", ...registered.map((h) => h.label)];
+  if (opts.only) {
+    const unknown = opts.only.filter((n) => !targets.includes(n));
+    if (unknown.length) throw new Error(`not a registered host: ${unknown.join(", ")}`);
+    targets = targets.filter((t) => opts.only.includes(t));
+  }
+
+  const results = await Promise.all(
+    targets.map(async (target) => {
+      try {
+        const { expected } = await run(target, ["do", "bootstrap", "dry_run=true"]);
+        const present = sessionLabels(await run(target, ["ls"]));
+        const missing = missingLabels(expected, present);
+        if (!missing.length) return { target, line: `ok (${list(expected).length} sessions)` };
+        if (opts.dryRun) return { target, line: `would create ${missing.join(", ")}` };
+        await run(target, ["do", "bootstrap"]);
+        const left = missingLabels(expected, sessionLabels(await run(target, ["ls"])));
+        if (left.length) return { target, failed: true, line: `still missing ${left.join(", ")}` };
+        return { target, line: `created ${missing.join(", ")}` };
+      } catch (err) {
+        return { target, failed: true, line: `failed: ${firstLine(err)}` };
+      }
+    }),
+  );
+  for (const r of results) {
+    (r.failed ? console.error : console.log)(`${r.failed ? "!" : " "} ${r.target}: ${r.line}`);
+    if (r.failed) failed++;
+  }
+  return failed ? 1 : 0;
+}
+
+if (import.meta.main) {
+  try {
+    process.exit(await main(process.argv.slice(2)));
+  } catch (err) {
+    console.error(`rex-up: ${err.message}`);
+    console.error(USAGE);
+    process.exit(2);
+  }
+}
