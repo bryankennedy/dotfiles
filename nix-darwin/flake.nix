@@ -566,6 +566,16 @@
         # status, and it does not touch the working status. Rex reads the
         # result when it starts.
         /usr/bin/sudo -Hu bk ${bun}/bin/bun ${./scripts/rex-activity.mjs} || echo "postActivation: rex-activity could not write the Rex status settings" >&2
+        # Karabiner-Elements writes ~/.config/karabiner/karabiner.json again when
+        # a setting changes in its window, and that replaces the stow link with
+        # a real file. Stow then finds a conflict, and it links all packages or
+        # none, so no new tracked file reaches $HOME. That was the state from
+        # 2026-11-19 to 2026-12-14. scripts/karabiner-relink.mjs runs before
+        # stow. When the real file holds the same settings as the tracked file,
+        # it puts the link back. When the settings differ, it changes nothing
+        # and says what to do, because only the owner knows which file is
+        # correct.
+        /usr/bin/sudo -Hu bk ${bun}/bin/bun ${./scripts/karabiner-relink.mjs} || echo "postActivation: karabiner.json is a real file with settings that are not in the repo, so stow links nothing; see the karabiner-relink lines above" >&2
         # Link this repo's dotfiles into $HOME via GNU Stow. This package list is
         # the canonical source of truth for what gets stowed — docs/STRUCTURE.md
         # describes each package but does NOT re-list the tokens, to avoid drift.

@@ -20,6 +20,8 @@ The repository is structured so that running `stow <package>` from the root syml
 - **karabiner/**: Karabiner-Elements configuration. Includes complex modifications that map the middle mouse button (button3), the fn key, and the Varmilo Pause key (and F15) to F17, the [Hex](https://github.com/anomalyco/hex) dictation trigger (`docs/decisions/DOT-39.md`).
 
   > **Important:** Complex modifications only apply to devices explicitly enabled in Karabiner. After stowing this config, open Karabiner-Elements → **Devices** tab and enable any non-keyboard devices (e.g. your mouse) that should be processed. Without this, complex modification rules will be silently ignored for that device.
+
+  Karabiner writes `karabiner.json` again when a setting changes in its window, and that replaces the stow link with a real file. Stow then stops on the conflict and links no package. So activation runs `nix-darwin/scripts/karabiner-relink.mjs` before stow. When the real file holds the tracked settings, the script puts the link back. When the settings differ, it changes nothing, and the switch log says what to do.
 - **aerospace/**: Aerospace window manager configuration.
 - **wezterm/**: WezTerm terminal configuration.
 - **gemini/**: Gemini AI agent global rules (`GEMINI.md`) and global workflows. The workflow files in `global_workflows/` are symlinks into `_skills/`.
