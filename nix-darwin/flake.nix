@@ -122,6 +122,10 @@
       # current, the same as on the VMs (docs/decisions/DOT-50.md).
       environment.systemPackages = [
         bun
+        # Video and audio tools: crop, cut and convert recordings. The build has
+        # the VideoToolbox encoders. Transcription uses `hex transcribe` and the
+        # Hex speech model, not whisper.cpp (docs/decisions/DOT-57.md).
+        pkgs.ffmpeg
         pkgs.gitleaks
         pkgs.google-cloud-sdk
         pkgs.imagemagick
