@@ -24,6 +24,11 @@
 // the watching. Without it, pinning just trades one blind spot for another.
 //
 //   node scripts/audit-pins.mjs        # status to stdout, diagnostics to stderr
+//   node scripts/audit-pins.mjs --json # the same rows as one JSON document
+//
+// --json is for infrastructure's repo pin scanner (scripts/pin-scan.mjs,
+// INFRA-182). The scanner runs this script and keeps no copy of these
+// checks. The exit status and the stderr lines do not change.
 //
 // This does NOT judge whether a newer version fixes a CVE — osv-scanner and vulnix
 // (pass 3c) answer that. This answers the prior question: are we even current? A
@@ -192,8 +197,12 @@ for (const c of checks) {
 
 const w = (s, n) => String(s).padEnd(n);
 console.error(`audit-pins: read ${checks.length} pins from remote/install.sh, nix-darwin/flake.nix, nix-darwin/scripts/impeccable-install.mjs and _agent/marketplace`);
-for (const r of rows) {
-  console.log(`${w(r.status, 8)} ${w(r.name, 17)} ${w(r.kind, 14)} pinned=${w(r.pinned, 12)} latest=${w(r.latest, 12)} ${r.where}`);
+if (process.argv.includes("--json")) {
+  console.log(JSON.stringify({ pins: rows }, null, 2));
+} else {
+  for (const r of rows) {
+    console.log(`${w(r.status, 8)} ${w(r.name, 17)} ${w(r.kind, 14)} pinned=${w(r.pinned, 12)} latest=${w(r.latest, 12)} ${r.where}`);
+  }
 }
 
 if (behind) console.error(`audit-pins: ${behind} pin(s) BEHIND upstream. Read the diff, then bump in the file named on the line.`);
