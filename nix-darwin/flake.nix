@@ -510,6 +510,27 @@
           # shader file that the Ghostty config names does not exist, so
           # Ghostty shows no trail.
           "Workspace.terminalCursorStyle" = "block";
+          # Settings > Interface > Panes > Pane style. The other choice in
+          # the app is Compact.
+          "Workspace.paneDensity" = "comfortable";
+          # Settings > Interface > Active Pane. Rex draws a line on the edges
+          # of the pane that has the focus, so the eye finds that pane in a
+          # tab with splits. Herdr marks its active pane with its accent
+          # color. The color is red from the terminal palette, so its tone
+          # comes from the theme. The app can also use its accent or the
+          # color of the terminal text. With "fade", the line fades out on
+          # the old pane and in on the new one. The app can also move the
+          # line, or change it at once.
+          "Workspace.showsActivePaneBorder" = true;
+          "Workspace.activePaneBorderColor" = "red";
+          "Workspace.activePaneBorderTransition" = "fade";
+          # Settings > Interface > Inactive Panes. A pane that does not have
+          # the focus is fainter than the one that does. The first value is
+          # for the content of the pane, and the second is for its surface.
+          # The owner set the two sliders by eye on 2026-12-14. The values
+          # here are those, to two decimal places.
+          "Workspace.inactivePaneContentOpacity" = 0.82;
+          "Workspace.inactivePaneSurfaceOpacity" = 0.46;
           # Settings > Notifications > Program Activity. A program in a Rex
           # terminal, such as a coding agent, reports a status: working,
           # blocked, error or done. With these three keys Rex sends a macOS
