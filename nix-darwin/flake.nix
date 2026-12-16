@@ -551,6 +551,18 @@
           # notifications. A program can send a notification of its own with
           # OSC 9 or OSC 777, as it can in Ghostty.
           "Workspace.allowsTerminalNotifications" = true;
+          # Links open in the default browser, never in a Quick Look panel
+          # (DOT-56). The terminal view of Rex comes from Ghostty. On a force
+          # click, it shows the link in a Quick Look panel. A force click is a
+          # firm trackpad press, and a cmd-click often becomes one. That panel is not the
+          # browser, so it has none of the sign-ins of the browser. The view
+          # does this only when com.apple.trackpad.forceClick is true. This
+          # key sets it to false in the Rex domain only, and the app domain
+          # comes before the global domain. Force click and Look Up stay on
+          # in every other app. A cmd-click then opens the link with the
+          # default browser, which is Chrome. cmd+y (client.quick_look)
+          # still opens Quick Look when you ask for it.
+          "com.apple.trackpad.forceClick" = false;
         };
       };
 
