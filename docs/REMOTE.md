@@ -21,6 +21,7 @@ git clone https://github.com/bryankennedy/dotfiles ~/.dotfiles && ~/.dotfiles/re
 | `~/.gitignore_global` | `git/.gitignore_global` | Symlinked (shared with mac) |
 | `~/.claude/CLAUDE.md` | `_agent/rules/global.md` | Symlinked (shared with mac) |
 | `~/.claude/commands/*.md` | `_agent/skills/*.md` | Symlinked (shared with mac) |
+| `~/bin/agent-notify` | `bin/bin/agent-notify` | Symlinked (shared with mac). The installer runs `agent-notify --install-hooks`, which adds the phone push hooks to `~/.claude/settings.json` and `~/.codex/hooks.json`. Run `agent-notify --setup` one time to store the topic (see the README) |
 
 Core aliases from `zsh/aliases-core.zsh` are sourced by the bashrc.
 

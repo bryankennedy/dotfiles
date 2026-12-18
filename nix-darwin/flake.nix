@@ -704,6 +704,13 @@
           writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n');
         "
         /usr/bin/sudo -Hu bk ${bun}/bin/bun ${./scripts/sync-claude-skills.mjs}
+        # Phone push hooks (INFRA-471): bin/bin/agent-notify, which stow links
+        # into ~/bin above, merges its Notification and Stop hooks into
+        # ~/.claude/settings.json and its PermissionRequest and Stop hooks into
+        # ~/.codex/hooks.json. Other hooks stay. The topic is not in the repo:
+        # `agent-notify --setup` writes it to ~/.config/agent-notify/env one
+        # time on each machine. See docs/decisions/INFRA-471.md.
+        /usr/bin/sudo -Hu bk ${bun}/bin/bun /Users/bk/bin/agent-notify --install-hooks || echo "postActivation: agent-notify could not install the agent hooks" >&2
         # npm globals via bun, not nix: wrangler and vite ship faster than
         # nixpkgs packages them. Claude Code is not one of them: it is the
         # native install, which updates itself (see environment.systemPackages). Each is pinned to an exact version

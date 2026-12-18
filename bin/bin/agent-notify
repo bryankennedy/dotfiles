@@ -1,0 +1,462 @@
+#!/usr/bin/env bun
+// agent-notify — send a push notification to the owner's phone through ntfy
+// when a coding agent needs the owner or finishes a turn (INFRA-471,
+// docs/decisions/INFRA-471.md).
+//
+//   agent-notify TITLE [MESSAGE] [-p PRIORITY] [-t TAGS] [-a AGENT] [-v]
+//   agent-notify --hook claude|codex   read the hook JSON on stdin
+//   agent-notify --setup [OP_REF]      store the topic (from `op read`, or typed)
+//   agent-notify --new-topic           print a new random topic
+//   agent-notify --install-hooks       merge the hooks into Claude Code and Codex
+//   agent-notify --mute | --unmute | --status
+//
+// The ntfy server and topic come from the environment (NTFY_URL, NTFY_TOPIC,
+// NTFY_TOKEN), else from ~/.config/agent-notify/env. The topic is a secret:
+// this file never holds it, and --status never prints it.
+//
+// A send never slows the agent down and never fails it. A hook call reads its
+// input, starts a detached child to post, and exits 0 at once. The post has a
+// five-second timeout. Each send path exits 0, also on an error.
+//
+// AGENT_NOTIFY_MUTE=1 in a session's environment, or the file
+// ~/.config/agent-notify/mute, stops all sends.
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
+import { basename, join } from "node:path";
+
+export const DEFAULT_URL = "https://ntfy.sh";
+export const MAX_MESSAGE = 240;
+export const MAX_TITLE = 80;
+const TIMEOUT_MS = 5000;
+
+// --- Configuration ---------------------------------------------------------
+
+export const configDir = (env = process.env) =>
+  join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "agent-notify");
+
+/** Parse KEY=VALUE lines. Blank lines and # comments are skipped. */
+export function parseEnvFile(text) {
+  const out = {};
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
+    if (!m) continue;
+    let v = m[2].trim();
+    if (/^(['"]).*\1$/.test(v)) v = v.slice(1, -1);
+    out[m[1]] = v;
+  }
+  return out;
+}
+
+/** The settings in effect: the environment first, then the config file. */
+export function loadConfig(env = process.env) {
+  let file = {};
+  try {
+    file = parseEnvFile(readFileSync(join(configDir(env), "env"), "utf8"));
+  } catch {}
+  const pick = (k) => env[k] || file[k] || "";
+  return {
+    url: (pick("NTFY_URL") || DEFAULT_URL).replace(/\/+$/, ""),
+    topic: pick("NTFY_TOPIC"),
+    token: pick("NTFY_TOKEN"),
+  };
+}
+
+export function isMuted(env = process.env) {
+  const v = (env.AGENT_NOTIFY_MUTE || "").trim().toLowerCase();
+  if (v && v !== "0" && v !== "false" && v !== "no") return true;
+  return existsSync(join(configDir(env), "mute"));
+}
+
+// ntfy accepts 1 to 64 of these characters in a topic name.
+export const validTopic = (t) => /^[A-Za-z0-9_-]{1,64}$/.test(t || "");
+
+// --- Message shape ---------------------------------------------------------
+
+/** Collapse white space and cut to max characters, with an ellipsis. */
+export function truncate(text, max) {
+  const s = String(text ?? "").replace(/\s+/g, " ").trim();
+  return s.length <= max ? s : s.slice(0, max - 1).trimEnd() + "…";
+}
+
+/** "host · repo · a1b2": the line that tells parallel sessions apart. */
+export function contextLine({ host, cwd, session } = {}) {
+  const parts = [host, cwd ? basename(cwd) : "", session ? String(session).slice(0, 4) : ""];
+  return parts.filter(Boolean).join(" · ");
+}
+
+export function shortHost(env = process.env) {
+  return env.AGENT_NOTIFY_HOST || hostname().split(".")[0];
+}
+
+/** The ntfy JSON body for one notification. */
+export function buildPayload({ topic, agent, title, message, priority = 3, tags = [], host, cwd, session }) {
+  const ctx = contextLine({ host, cwd, session });
+  const head = [agent, title].filter(Boolean).join(" ");
+  const text = truncate(message, MAX_MESSAGE);
+  const body = {
+    topic,
+    title: truncate(head || "agent-notify", MAX_TITLE),
+    message: [ctx, text].filter(Boolean).join("\n") || "(no message)",
+    priority: Math.min(5, Math.max(1, Number(priority) || 3)),
+  };
+  const t = (Array.isArray(tags) ? tags : String(tags).split(",")).map((s) => s.trim()).filter(Boolean);
+  if (t.length) body.tags = t;
+  return body;
+}
+
+// --- Hook events -----------------------------------------------------------
+
+// Claude Code Notification types that mean "come back to the terminal".
+// idle_prompt is not here: the Stop push already said the turn ended.
+export const CLAUDE_NEEDS_YOU = [
+  "permission_prompt",
+  "elicitation_dialog",
+  "elicitation_url_dialog",
+  "agent_needs_input",
+];
+
+const NEEDS_YOU = { title: "needs you", priority: 4, tags: ["bell"] };
+const FINISHED = { title: "finished", priority: 3, tags: ["white_check_mark"] };
+
+// The tool's own description, else its name. The raw command is not sent:
+// it can hold a token, and the topic is the only lock on ntfy.sh.
+const codexToolText = (input = {}) => {
+  const desc = input.tool_input?.description;
+  return desc || (input.tool_name ? `approve ${input.tool_name}` : "approval needed");
+};
+
+/**
+ * Map one hook input to a notification, or null for no push.
+ * Only the main agent's events map: SubagentStop and others return null.
+ */
+export function fromHook(agent, input) {
+  if (!input || typeof input !== "object") return null;
+  const ev = input.hook_event_name;
+  const base = { cwd: input.cwd, session: input.session_id };
+  if (agent === "claude") {
+    if (ev === "Notification") {
+      if (!CLAUDE_NEEDS_YOU.includes(input.notification_type)) return null;
+      return { ...base, ...NEEDS_YOU, agent: "Claude", message: input.message || input.title };
+    }
+    if (ev === "Stop") return { ...base, ...FINISHED, agent: "Claude", message: input.last_assistant_message };
+    return null;
+  }
+  if (agent === "codex") {
+    if (ev === "PermissionRequest") return { ...base, ...NEEDS_YOU, agent: "Codex", message: codexToolText(input) };
+    if (ev === "Stop") return { ...base, ...FINISHED, agent: "Codex", message: input.last_assistant_message };
+    return null;
+  }
+  return null;
+}
+
+// --- Sending ---------------------------------------------------------------
+
+/** POST one notification. Returns the HTTP status, or an error string. */
+export async function post(cfg, body, fetchImpl = fetch) {
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
+    const res = await fetchImpl(cfg.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    return res.status;
+  } catch (e) {
+    return String(e?.name || e);
+  }
+}
+
+/** Build and post a notification. Returns a short status, never throws. */
+export async function send(n, env = process.env, fetchImpl = fetch) {
+  if (isMuted(env)) return "muted";
+  const cfg = loadConfig(env);
+  if (!validTopic(cfg.topic)) return "no topic";
+  const body = buildPayload({ ...n, topic: cfg.topic, host: n.host || shortHost(env), cwd: n.cwd ?? process.cwd() });
+  return post(cfg, body, fetchImpl);
+}
+
+/** Start a detached child that posts n, so the caller can exit at once. */
+function sendDetached(n) {
+  try {
+    const child = spawn(process.execPath, [import.meta.path ?? process.argv[1], "--send-json"], {
+      detached: true,
+      stdio: "ignore",
+      env: { ...process.env, AGENT_NOTIFY_PAYLOAD: JSON.stringify(n) },
+    });
+    child.unref();
+  } catch {}
+}
+
+async function readStdin() {
+  if (process.stdin.isTTY) return "";
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+// --- Hook install ----------------------------------------------------------
+
+// A hook that --install-hooks wrote: hookCommand() output and nothing else.
+const OURS = /\/agent-notify" --hook (claude|codex)$/;
+
+/** The command line a hook runs. Both agents run it through a shell. */
+export const hookCommand = (runtime, script, agent) => `"${runtime}" "${script}" --hook ${agent}`;
+
+/** Remove the handlers that --install-hooks wrote, then drop empty groups. */
+export function stripOurs(hooks = {}) {
+  const out = {};
+  for (const [ev, groups] of Object.entries(hooks)) {
+    const kept = (Array.isArray(groups) ? groups : [])
+      .map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !OURS.test(String(h.command || ""))) }))
+      .filter((g) => g.hooks.length);
+    if (kept.length) out[ev] = kept;
+  }
+  return out;
+}
+
+const add = (hooks, ev, group) => {
+  hooks[ev] = [...(hooks[ev] || []), group];
+};
+
+/** Claude Code settings with our Notification and Stop hooks, others kept. */
+export function mergeClaude(settings, cmd) {
+  const cfg = { ...(settings || {}) };
+  const hooks = stripOurs(cfg.hooks);
+  const h = { type: "command", command: cmd, timeout: 10 };
+  add(hooks, "Notification", { matcher: CLAUDE_NEEDS_YOU.join("|"), hooks: [h] });
+  add(hooks, "Stop", { hooks: [h] });
+  cfg.hooks = hooks;
+  return cfg;
+}
+
+/** Codex hooks.json with our PermissionRequest and Stop hooks, others kept. */
+export function mergeCodex(file, cmd) {
+  const cfg = { ...(file || {}) };
+  const hooks = stripOurs(cfg.hooks);
+  const h = { type: "command", command: cmd, timeout: 10 };
+  add(hooks, "PermissionRequest", { hooks: [h] });
+  add(hooks, "Stop", { hooks: [h] });
+  cfg.hooks = hooks;
+  return cfg;
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    if (e.code === "ENOENT") return {};
+    throw new Error(`${file}: not valid JSON, left as it is`);
+  }
+}
+
+/**
+ * The runtime a hook runs. A path that stays the same across upgrades keeps
+ * the hook text the same, so Codex does not ask to trust the hook again.
+ */
+export function stableRuntime(home, has = existsSync) {
+  const options = ["/run/current-system/sw/bin/bun", join(home, ".bun", "bin", "bun")];
+  return options.find((p) => has(p)) || process.execPath;
+}
+
+const writeJson = (file, v) => writeFileSync(file, JSON.stringify(v, null, 2) + "\n");
+
+function installHooks(env = process.env) {
+  const home = env.HOME || homedir();
+  const script = join(home, "bin", "agent-notify");
+  const runtime = stableRuntime(home);
+  let failed = false;
+  const step = (name, fn) => {
+    try {
+      console.log(`agent-notify: ${fn()}`);
+    } catch (e) {
+      failed = true;
+      console.error(`agent-notify: ${name}: ${e.message}`);
+    }
+  };
+  step("Claude Code", () => {
+    const dir = join(home, ".claude");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "settings.json");
+    writeJson(file, mergeClaude(readJson(file), hookCommand(runtime, script, "claude")));
+    return `set the Notification and Stop hooks in ${file}`;
+  });
+  step("Codex", () => {
+    const dir = join(home, ".codex");
+    if (!existsSync(dir)) return "no ~/.codex, so no Codex hooks";
+    const file = join(dir, "hooks.json");
+    writeJson(file, mergeCodex(readJson(file), hookCommand(runtime, script, "codex")));
+    return `set the PermissionRequest and Stop hooks in ${file}`;
+  });
+  return failed ? 1 : 0;
+}
+
+// --- Setup -----------------------------------------------------------------
+
+function readSecretLine(prompt) {
+  process.stderr.write(prompt);
+  const tty = process.stdin.isTTY;
+  if (tty) spawnSync("stty", ["-echo"], { stdio: "inherit" });
+  try {
+    const buf = Buffer.alloc(256);
+    let s = "";
+    while (!s.includes("\n")) {
+      let n = 0;
+      try {
+        n = readSync(0, buf, 0, buf.length, null);
+      } catch (e) {
+        if (e.code === "EAGAIN") continue;
+        throw e;
+      }
+      if (!n) break;
+      s += buf.toString("utf8", 0, n);
+    }
+    return s.split("\n")[0].trim();
+  } finally {
+    if (tty) {
+      spawnSync("stty", ["echo"], { stdio: "inherit" });
+      process.stderr.write("\n");
+    }
+  }
+}
+
+/** Write the config file, mode 600, and keep the settings it already has. */
+export function writeConfig(topic, env = process.env) {
+  const dir = configDir(env);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, "env");
+  let old = {};
+  try {
+    old = parseEnvFile(readFileSync(file, "utf8"));
+  } catch {}
+  const next = { ...old, NTFY_TOPIC: topic };
+  if (!next.NTFY_URL) next.NTFY_URL = DEFAULT_URL;
+  const text =
+    "# agent-notify settings (INFRA-471). Written by `agent-notify --setup`.\n" +
+    "# NTFY_TOPIC is a secret: do not copy this file into git.\n" +
+    Object.entries(next)
+      .map(([k, v]) => `${k}=${v}`)
+      .join("\n") +
+    "\n";
+  writeFileSync(file, text, { mode: 0o600 });
+  chmodSync(file, 0o600);
+  return file;
+}
+
+async function setup(ref, env = process.env) {
+  ref = ref || env.AGENT_NOTIFY_OP_REF || "";
+  let topic;
+  if (ref) {
+    const r = spawnSync("op", ["read", ref], { stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" });
+    if (r.status !== 0) {
+      console.error("agent-notify: `op read` failed. Sign in with `op signin`, or run --setup with no reference and type the topic.");
+      return 1;
+    }
+    topic = r.stdout.trim();
+  } else {
+    topic = readSecretLine("ntfy topic (input hidden): ");
+  }
+  if (!validTopic(topic)) {
+    console.error("agent-notify: the topic must be 1 to 64 of A-Z, a-z, 0-9, _ and -. Nothing written.");
+    return 1;
+  }
+  const file = writeConfig(topic, env);
+  console.log(`agent-notify: wrote ${file} (mode 600)`);
+  const status = await send({ agent: "agent-notify", title: "set up", message: "Notifications from this machine work.", tags: ["tada"] }, env);
+  console.log(`agent-notify: test push: ${status}`);
+  return status === 200 ? 0 : 1;
+}
+
+function status(env = process.env) {
+  const cfg = loadConfig(env);
+  console.log(`server:  ${cfg.url}`);
+  console.log(`topic:   ${validTopic(cfg.topic) ? "set" : "NOT SET (run agent-notify --setup)"}`);
+  console.log(`token:   ${cfg.token ? "set" : "none"}`);
+  console.log(`muted:   ${isMuted(env) ? "yes" : "no"}`);
+  console.log(`config:  ${join(configDir(env), "env")}`);
+  return 0;
+}
+
+// --- Command line ----------------------------------------------------------
+
+export function parseArgs(argv) {
+  const o = { positional: [], tags: [], priority: 3, agent: "", verbose: false, mode: "send" };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const val = () => argv[++i] ?? "";
+    if (a === "-p" || a === "--priority") o.priority = val();
+    else if (a === "-t" || a === "--tags") o.tags.push(...val().split(","));
+    else if (a === "-a" || a === "--agent") o.agent = val();
+    else if (a === "-v" || a === "--verbose") o.verbose = true;
+    else if (a === "--hook") (o.mode = "hook"), (o.hookAgent = val());
+    else if (a === "--setup") (o.mode = "setup"), (o.ref = argv[i + 1] && !argv[i + 1].startsWith("-") ? val() : "");
+    else if (["--new-topic", "--install-hooks", "--mute", "--unmute", "--status", "--send-json", "-h", "--help"].includes(a))
+      o.mode = a.replace(/^-+/, "");
+    else o.positional.push(a);
+  }
+  return o;
+}
+
+const USAGE = `usage: agent-notify TITLE [MESSAGE] [-p 1-5] [-t tag,tag] [-a AGENT] [-v]
+       agent-notify --hook claude|codex     (hook JSON on stdin)
+       agent-notify --setup [op://vault/item/field]
+       agent-notify --new-topic | --install-hooks | --mute | --unmute | --status`;
+
+async function main(argv) {
+  const o = parseArgs(argv);
+  switch (o.mode) {
+    case "h":
+    case "help":
+      console.log(USAGE);
+      return 0;
+    case "new-topic":
+      console.log("agent-" + randomBytes(24).toString("base64url"));
+      return 0;
+    case "install-hooks":
+      return installHooks();
+    case "setup":
+      return setup(o.ref);
+    case "status":
+      return status();
+    case "mute":
+      mkdirSync(configDir(), { recursive: true, mode: 0o700 });
+      writeFileSync(join(configDir(), "mute"), "");
+      console.log("agent-notify: muted on this machine");
+      return 0;
+    case "unmute":
+      rmSync(join(configDir(), "mute"), { force: true });
+      console.log("agent-notify: unmuted on this machine");
+      return 0;
+    case "send-json":
+      try {
+        await send(JSON.parse(process.env.AGENT_NOTIFY_PAYLOAD || "{}"));
+      } catch {}
+      return 0;
+    case "hook": {
+      try {
+        const n = fromHook(o.hookAgent, JSON.parse((await readStdin()) || "{}"));
+        if (n && !isMuted()) sendDetached(n);
+      } catch {}
+      return 0;
+    }
+    default: {
+      if (!o.positional.length) {
+        console.error(USAGE);
+        return 0;
+      }
+      const [title, ...rest] = o.positional;
+      const r = await send({ agent: o.agent, title, message: rest.join(" "), priority: o.priority, tags: o.tags });
+      if (o.verbose) console.error(`agent-notify: ${r}`);
+      return 0;
+    }
+  }
+}
+
+if (import.meta.main) {
+  process.exitCode = await main(process.argv.slice(2)).catch(() => 0);
+}

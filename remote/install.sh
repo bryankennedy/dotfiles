@@ -219,6 +219,13 @@ green "\nclip"
 mkdir -p "$HOME/bin"
 backup_and_link "$DOTFILES_DIR/bin/bin/clip" "$HOME/bin/clip"
 
+# --- agent-notify ---------------------------------------------------------
+# Phone push when Claude Code or Codex needs the owner or ends a turn
+# (INFRA-471). The hooks go in with the Claude Code settings below. The topic
+# is not in the repo: run `agent-notify --setup` one time on the VM.
+green "\nagent-notify"
+backup_and_link "$DOTFILES_DIR/bin/bin/agent-notify" "$HOME/bin/agent-notify"
+
 # --- Claude Code ----------------------------------------------------------
 # Symlink global rules and commands into ~/.claude/ so Claude Code picks
 # them up. Uses the same _agent/ source files as the macOS stow setup.
@@ -414,6 +421,16 @@ if [ -n "$CLAUDE_JS_RUNTIME" ]; then
   green "  set outputStyle=Concise"
   green "  turned off telemetry and error reports"
   green "  set statusLine"
+  # The phone push hooks of the agent-notify script linked above (INFRA-471).
+  # The Mac's activation runs the same command. The script needs Bun, not
+  # node: it uses import.meta.main and has no .mjs name.
+  AGENT_NOTIFY_BUN="$HOME/.bun/bin/bun"
+  [ -x "$AGENT_NOTIFY_BUN" ] || AGENT_NOTIFY_BUN="bun"
+  if "$AGENT_NOTIFY_BUN" "$HOME/bin/agent-notify" --install-hooks; then
+    green "  set the agent-notify hooks"
+  else
+    red "  agent-notify could not set its hooks"
+  fi
 else
   red "  skipped: no node/bun runtime found to update settings.json"
 fi

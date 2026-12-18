@@ -147,9 +147,31 @@ node -e 'const fs=require("fs");let m;try{m=JSON.parse(fs.readFileSync(".claude/
 
 It prints `main checkout mode: default` or another mode that is stricter than `auto`. It prints only the mode, not the rest of the file.
 
-The empty global `permissions.allow` list (finding 6) is a condition of the acceptance, not a third control. Until DOT-18 this entry listed it beside the other two as if it were the same kind of thing, and a review read it that way. An empty list pre-approves nothing, for any tool, and that is all this acceptance takes from it. It was never a control on one tool's calls: this repo tracks no permission rule or hook, and activation writes none. What the Mac's own settings file holds is recorded in the private findings file under DOT-18, not here. The gate and the pinned inputs carry the acceptance; the empty list only confirms that no rule widens what the mode already does.
+The empty global `permissions.allow` list (finding 6) is a condition of the acceptance, not a third control. Until DOT-18 this entry listed it beside the other two as if it were the same kind of thing, and a review read it that way. An empty list pre-approves nothing, for any tool, and that is all this acceptance takes from it. It was never a control on one tool's calls: this repo tracks no permission rule, and the only hooks that activation writes are the agent-notify hooks of the next entry (INFRA-471). Those hooks make no permission decision. What the Mac's own settings file holds is recorded in the private findings file under DOT-18, not here. The gate and the pinned inputs carry the acceptance; the empty list only confirms that no rule widens what the mode already does.
 
-**Re-verify, do not re-decide.** Pass 2d's `node -e` check prints `allow entries: 0` and `hooks: none`. The DOT-45 check above prints a mode that is stricter than `auto`. Reassess if the DOT-45 check prints `auto`, `bypassPermissions` or `none`, if the allow-list grows, if the gate is loosened, if a new unpinned skill or plugin source is added to activation, or if a permission rule for a single tool is ever counted on as a control here. Assess such a rule against the private findings file before relying on it.
+**Re-verify, do not re-decide.** Pass 2d's `node -e` check prints `allow entries: 0`, and its `hooks:` line holds only the agent-notify hooks that the next entry accepts. The DOT-45 check above prints a mode that is stricter than `auto`. Reassess if the DOT-45 check prints `auto`, `bypassPermissions` or `none`, if the allow-list grows, if the gate is loosened, if a new unpinned skill or plugin source is added to activation, or if a permission rule for a single tool is ever counted on as a control here. Assess such a rule against the private findings file before relying on it.
+
+### Activation and `remote/install.sh` merge the agent-notify hooks into the agent settings
+*Accepted 2026-12-17 by the owner (INFRA-471, PR #182). Design in `docs/decisions/INFRA-471.md`.*
+
+`agent-notify --install-hooks` runs on each switch of the Mac and on each run of `remote/install.sh`. It merges four hooks and no other:
+
+| File | Event | Command |
+|---|---|---|
+| `~/.claude/settings.json` | `Notification`, matcher `permission_prompt\|elicitation_dialog\|elicitation_url_dialog\|agent_needs_input` | `"<bun>" "$HOME/bin/agent-notify" --hook claude` |
+| `~/.claude/settings.json` | `Stop` | the same command |
+| `~/.codex/hooks.json` | `PermissionRequest` | `"<bun>" "$HOME/bin/agent-notify" --hook codex` |
+| `~/.codex/hooks.json` | `Stop` | the same command |
+
+`<bun>` is `/run/current-system/sw/bin/bun` on the Mac and `~/.bun/bin/bun` on a VM. Each hook has a timeout of 10 seconds.
+
+Why it is tolerable: the owner asked for these hooks (INFRA-471), so a push reaches the phone when an agent waits or ends a turn. The hook runs `bin/bin/agent-notify`, a file of this repo, and the PR gate covers each change to it, as it covers each other `bin/` script. The script makes no decision for the agent. It exits 0, writes nothing to stdout, and only posts to the ntfy server in `~/.config/agent-notify/env`. Codex runs a hook only after the owner trusts it with `/hooks`, and it asks again when the hook text changes.
+
+**Re-verify, do not re-decide.** Pass 2d's `hooks:` line holds only the hooks in the table. Any other hook in either file is a finding. Reassess if:
+
+- the command of a hook in the table changes, or a fifth hook is added;
+- `bin/bin/agent-notify` writes to stdout, exits with a code other than 0 on a hook call, or posts to a server other than the configured one;
+- `tests/bin/agent-notify.test.js` stops checking the exact merge, or the exit 0 and empty stdout of a hook call.
 
 ### The review job restores the runner cache
 *Accepted 2026-10-03 (DOT-33, INFRA-203). Rationale for keeping the runner as its basis in `docs/decisions/DOT-38.md`.*
