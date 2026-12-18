@@ -29,6 +29,16 @@ red()   { printf '\033[0;31m%s\033[0m\n' "$*"; }
 green() { printf '\033[0;32m%s\033[0m\n' "$*"; }
 dim()   { printf '\033[0;37m%s\033[0m\n' "$*"; }
 
+# --- Linux only -------------------------------------------------------------
+# The Mac gets its dotfiles from stow in nix-darwin/flake.nix. A run of this
+# script there links $HOME into a second clone and writes a real ~/.gitconfig,
+# so the next stow aborts for every package (DOT-58). Stop before any change.
+if [ "$(uname -s)" = Darwin ]; then
+  red "remote/install.sh is for Linux VMs. It changed nothing on this Mac." >&2
+  red "On the Mac, run compy: nix-darwin stows the dotfiles." >&2
+  exit 1
+fi
+
 # --- Clone if needed ------------------------------------------------------
 if [ ! -d "$DOTFILES_DIR" ]; then
   green "Cloning dotfiles into $DOTFILES_DIR..."

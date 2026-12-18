@@ -2,6 +2,8 @@
 
 A lightweight bash-based config for headless Linux VMs. Includes vim, tmux, git, and your core aliases — no macOS dependencies, no personal identity leaked.
 
+The script is for Linux only. On the Mac it stops and changes nothing (DOT-58). Run `compy` there: nix-darwin stows the dotfiles.
+
 ## Quick install
 
 ```sh

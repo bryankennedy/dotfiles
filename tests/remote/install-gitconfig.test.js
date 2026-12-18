@@ -27,6 +27,8 @@ beforeEach(() => {
     ["infocmp", "exit 0"],
     ["curl", 'echo "test stub: install.sh reached for curl" >&2; exit 1'],
     ["sudo", 'echo "test stub: install.sh reached for sudo" >&2; exit 1'],
+    // The script stops on Darwin (DOT-58). Report Linux, so the suite also runs on the Mac.
+    ["uname", `[ "$1" = -s ] && { echo Linux; exit 0; }; exec ${Bun.which("uname")} "$@"`],
   ]) {
     writeFileSync(join(stubs, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(stubs, name), 0o755);

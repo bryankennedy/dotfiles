@@ -20,6 +20,8 @@ const PIN = readFileSync(join(ROOT, "remote/install.sh"), "utf8").match(/^\s*BUN
 
 let home, env;
 
+const linuxUname = `[ "$1" = -s ] && { echo Linux; exit 0; }; exec ${Bun.which("uname")} "$@"`;
+
 const script = (path, body) => {
   writeFileSync(path, `#!/bin/sh\n${body}\n`);
   chmodSync(path, 0o755);
@@ -34,6 +36,8 @@ beforeEach(() => {
   script(join(stubs, "unzip"), "exit 0");
   script(join(stubs, "curl"), 'echo "test stub: install.sh reached for curl" >&2; exit 1');
   script(join(stubs, "sudo"), 'echo "test stub: install.sh reached for sudo" >&2; exit 1');
+  // The script stops on Darwin (DOT-58). Report Linux, so the suite also runs on the Mac.
+  script(join(stubs, "uname"), linuxUname);
   env = { HOME: home, DOTFILES_DIR: ROOT, PATH: `${stubs}:${process.env.PATH}` };
 });
 
