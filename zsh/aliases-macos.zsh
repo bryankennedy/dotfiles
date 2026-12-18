@@ -150,9 +150,8 @@ export EZA_COLORS="da=37:ur=32:uw=31:ux=34:gr=32:gw=31:gx=34:tr=32:tw=31:tx=34:s
 # -------------------------------------------------------------------
 
 # Start a Claude Code session in a new worktree, in auto mode (DOT-45b).
-# A -w worktree reads the main checkout's local settings, so in dotfiles it
-# gets the main checkout's stricter mode. The flag overrides that mode. The
-# function always pairs the flag with -w, so auto never reaches a main checkout.
+# A -w worktree reads the main checkout's local settings, so it gets the main
+# checkout's mode. The flag makes the mode auto whatever those settings say.
 cw() {
   if [[ -z $1 ]]; then
     echo "usage: cw <name> [claude args]" >&2

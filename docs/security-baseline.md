@@ -129,7 +129,7 @@ It does not cover the name returning to the worktree. That is a new HIGH finding
 ## Accepted — Pass 2, agent supply chain
 
 ### The Mac's user-level Claude Code permission mode is `auto`, set by activation
-*Accepted 2026-09-07. Reopened and re-accepted 2026-09-18 (DOT-18); rationale in `docs/decisions/DOT-18.md`, assessment in the private findings file. Widened 2026-11-10 to cover this repo (DOT-44); rationale in `docs/decisions/DOT-44.md`. Assessed 2026-11-16 (DOT-45), with a third control for this repo; rationale in `docs/decisions/DOT-45.md`, assessment in the private findings file.*
+*Accepted 2026-09-07. Reopened and re-accepted 2026-09-18 (DOT-18); rationale in `docs/decisions/DOT-18.md`, assessment in the private findings file. Widened 2026-11-10 to cover this repo (DOT-44); rationale in `docs/decisions/DOT-44.md`. Assessed 2026-11-16 (DOT-45), with a third control for this repo; rationale in `docs/decisions/DOT-45.md`, assessment in the private findings file. Narrowed 2026-12-18 (DOT-59): the main checkout now starts in `auto` too; rationale in `docs/decisions/DOT-59.md`.*
 
 `nix-darwin/flake.nix` merges `permissions.defaultMode = "auto"` into `~/.claude/settings.json` on every switch, so on the Mac an agent auto-approves tool calls in any project that does not set its own mode. This repo sets no mode of its own, so the Mac's `auto` applies here too. Until 2026-11-10 a tracked `.claude/settings.json` pinned `default` for this repo. The owner removed that pin (DOT-44), so sessions in this repo start in `auto` on the Mac. The fleet is not affected: `remote/install.sh` merges plugins and preferences into the same file but leaves the mode at Claude Code's own default.
 
@@ -137,19 +137,19 @@ Why it is tolerable: auto mode amplifies an injection, it does not create one, a
 
 The same two controls carry the entry in this repo (DOT-44). The PR gate is CODEOWNERS and branch protection on the forge, so the mode of a local session does not change what reaches `main`. The pinned inputs are the same in every project. The `default` pin that this repo held until 2026-11-10 was described here, but this entry did not count it as a control.
 
-This repo has one more path that the two controls do not cover (DOT-45). Stow links the main checkout into `$HOME`, so an edit there is live before a pull request exists. A third control covers it: agent sessions work in a worktree, which stow does not link, and the main checkout keeps a stricter mode in its untracked local settings. A worktree session starts in `auto` through `cw` (DOT-45b). The assessment is in the private findings file.
+This repo has one more path that the two controls do not cover (DOT-45). Stow links the main checkout into `$HOME`, so an edit there is live before a pull request exists. A third control covers it: agent sessions work in a worktree, which stow does not link. A worktree session starts in `auto` through `cw` (DOT-45b). Until DOT-59 the main checkout also kept a stricter mode in its untracked local settings. The owner removed that mode on 2026-12-18, so a session in the main checkout starts in `auto` too. The worktree rule in `AGENTS.md` is now the only part of the third control. The assessment is in the private findings file.
 
-This check shows the stricter mode (DOT-46). Run this command from the root of the main checkout:
+This check shows the mode of the main checkout (DOT-46). Run this command from the root of the main checkout:
 
 ```sh
 node -e 'const fs=require("fs");let m;try{m=JSON.parse(fs.readFileSync(".claude/settings.local.json","utf8")).permissions?.defaultMode}catch{}console.log("main checkout mode: "+(m??"none"))'
 ```
 
-It prints `main checkout mode: default` or another mode that is stricter than `auto`. It prints only the mode, not the rest of the file.
+It prints `main checkout mode: auto` since DOT-59. It prints only the mode, not the rest of the file.
 
 The empty global `permissions.allow` list (finding 6) is a condition of the acceptance, not a third control. Until DOT-18 this entry listed it beside the other two as if it were the same kind of thing, and a review read it that way. An empty list pre-approves nothing, for any tool, and that is all this acceptance takes from it. It was never a control on one tool's calls: this repo tracks no permission rule, and the only hooks that activation writes are the agent-notify hooks of the next entry (INFRA-471). Those hooks make no permission decision. What the Mac's own settings file holds is recorded in the private findings file under DOT-18, not here. The gate and the pinned inputs carry the acceptance; the empty list only confirms that no rule widens what the mode already does.
 
-**Re-verify, do not re-decide.** Pass 2d's `node -e` check prints `allow entries: 0`, and its `hooks:` line holds only the agent-notify hooks that the next entry accepts. The DOT-45 check above prints a mode that is stricter than `auto`. Reassess if the DOT-45 check prints `auto`, `bypassPermissions` or `none`, if the allow-list grows, if the gate is loosened, if a new unpinned skill or plugin source is added to activation, or if a permission rule for a single tool is ever counted on as a control here. Assess such a rule against the private findings file before relying on it.
+**Re-verify, do not re-decide.** Pass 2d's `node -e` check prints `allow entries: 0`, and its `hooks:` line holds only the agent-notify hooks that the next entry accepts. The DOT-45 check above prints `auto` or a stricter mode. Reassess if the DOT-45 check prints `bypassPermissions`, if the worktree rule leaves `AGENTS.md`, if the allow-list grows, if the gate is loosened, if a new unpinned skill or plugin source is added to activation, or if a permission rule for a single tool is ever counted on as a control here. Assess such a rule against the private findings file before relying on it.
 
 ### Activation and `remote/install.sh` merge the agent-notify hooks into the agent settings
 *Accepted 2026-12-17 by the owner (INFRA-471, PR #182). Design in `docs/decisions/INFRA-471.md`.*
