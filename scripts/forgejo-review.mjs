@@ -194,6 +194,22 @@ export function readResult(text, version = SCHEMA_VERSION) {
     return { failure: "Claude produced no JSON result. It crashed, was cancelled, or failed to authenticate; see the job log.", meta: {} };
   }
   if (r?.type !== "result") return { failure: `Claude's output was not a result (type: ${r?.type}).`, meta: {} };
+  // Claude Code reports an error it met before any model turn, such as a
+  // rejected login or a usage limit, as subtype "success" with is_error, and
+  // puts the message in `result`, not on stderr (INFRA-474). The message is
+  // shown as a code span of at most 200 characters. Every ASCII punctuation
+  // character in it becomes a numeric entity, so neither HTML nor Markdown in
+  // the message renders: no link, image, mention or code span. inertCode
+  // redacts a credential before it encodes, because the encoding hides the
+  // credential from the redact() of the finished body (INFRA-479).
+  if (r.subtype === "success" && r.is_error) {
+    const n = r.num_turns ?? "?";
+    return {
+      failure: `Claude Code returned an error after ${n} ${n === 1 ? "turn" : "turns"}: ${inertCode(r.result)}. ` +
+        "A rejected CLAUDE_CODE_OAUTH_TOKEN or a usage limit gives this; see docs/forge-ci.md in bkennedy/infrastructure, troubleshooting.",
+      meta: r,
+    };
+  }
   if (r.subtype !== "success" || r.is_error) {
     const hint = r.subtype === "error_max_turns"
       ? " It ran out of turns: split the PR, or raise --max-turns in .forgejo/workflows/argus-verdict.yml."
@@ -290,6 +306,14 @@ export const CHANGES_LINE =
 
 const htmlCode = (s) =>
   `<code>${oneLine(s).slice(0, 200).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</code>`;
+/**
+ * s as one line of at most 200 characters, in <code>, with no markup that
+ * renders. The redaction comes first, on the whole line: the encoding turns
+ * each "-" and "_" into an entity, so redact() cannot find a credential in
+ * the result (INFRA-479).
+ */
+export const inertCode = (s) =>
+  `<code>${redact(oneLine(s)).slice(0, 200).replace(/[!-/:-@[-`{-~]/g, (c) => `&#${c.charCodeAt(0)};`)}</code>`;
 // How many test file paths the v2 line shows. It gives the count of the rest.
 const MAX_SHADOW_PATHS = 5;
 
