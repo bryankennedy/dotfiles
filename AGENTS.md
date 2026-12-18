@@ -26,6 +26,21 @@ Else run `git worktree add ../dotfiles-<KEY> -b act/<KEY> origin/main`. Do not
 switch the branch of the main checkout. It stays on `main`, and the owner pulls a merged PR
 into it (`docs/decisions/DOT-45.md`).
 
+## Open the PR with AGit
+
+The agent session pushes to the forge as `talos`. The forge lets only the owner
+push a branch here (infrastructure INFRA-290), so a push of `act/<KEY>` fails.
+Do not push the branch, and do not hand that push to the owner. Open the PR
+yourself from the worktree. The AGit push needs no FIDO touch:
+
+```bash
+git push origin HEAD:refs/for/main -o topic=<KEY> -o title="…" -o description="…"
+```
+
+Section 10 of `_agent/rules/global.md` holds the rest of the rule: the one-line
+description, the update push, and the wrong `refs/for/<branch>` hint in the
+forge error.
+
 ## Code review criteria
 
 Read on every automated PR review. Report only problems the PR introduces.

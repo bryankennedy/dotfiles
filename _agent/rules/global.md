@@ -154,3 +154,20 @@ command -v clip >/dev/null || clip() { d=$(tee -a /dev/stderr | base64 | tr -d '
 - Never ask for output that holds a token or a credential. Have a script compare values and print only counts or pass/fail.
 - Use commands that stop by themselves, so the pipe ends: `journalctl --since … --until …`, not `-f`.
 - Do not use `ssh <host> 'sudo …' | pbcopy`. The pipe breaks the sudo password prompt.
+
+---
+
+## 10. Pull requests on the forge
+
+On `git.bck.dev`, the agent session pushes as `talos`. On a repository with automerge, only the owner can push a branch (infrastructure INFRA-290). A push of `act/<KEY>` fails, so do not push the branch, and do not hand that push to the owner.
+
+Open the PR yourself with AGit. It needs no FIDO touch:
+
+```
+git push origin HEAD:refs/for/main -o topic=<KEY> -o title="…" -o description="…"
+```
+
+- Keep `description` on one line. Write the title and the body in STE.
+- To update the PR, push again with the same `topic`.
+- The forge error after a branch push suggests `refs/for/<branch>`. Ignore it: that ref targets the wrong base branch.
+- Hand a command to the owner only when it must go out as the owner.
