@@ -412,6 +412,20 @@ export function failureReview({ failure, headSha, stderrTail = "", meta = {}, ti
   return { event: "COMMENT", commit_id: headSha, body: redact(out.join("\n")), comments: [] };
 }
 
+// The log line after a refused post. A 401 or a 403 means that the argus
+// token cannot post here. A 404 means the same on a private repository where
+// argus is not a collaborator: the forge hides the repository from it, and
+// the event names a PR that exists. The fix is in docs that only
+// infrastructure has, so the line names them (INFRA-491). The job log is the
+// only place a refused post shows: no review and no marker reach the PR, and
+// the gate waits for a verdict. Other statuses get no hint.
+export const postFailureHint = (status) =>
+  status === 401 || status === 403 || status === 404
+    ? `the forge refused the argus token (${status}). The most likely causes: CLAUDE_REVIEW_TOKEN is wrong, this repository is not in its list, argus is not a collaborator, or a token rotation ran during this post. ` +
+      "No review and no verdict marker were posted, so the gate has no verdict. " +
+      "For the fix of each cause, see docs/forge-ci.md in bkennedy/infrastructure, Failure modes."
+    : "";
+
 // --- the verdict marker (INFRA-289) ------------------------------------------
 //
 // The verdict is not a commit status: any write token can post a status, and
@@ -759,6 +773,8 @@ async function post(resultPath, diffPath, { dryRun = false, timingsPath = null, 
   }
   if (!res.ok) {
     console.error(`posting the review failed (${res.status}): ${res.text.slice(0, 500)}`);
+    const hint = postFailureHint(res.status);
+    if (hint) console.error(hint);
     return 1;
   }
   console.log(
