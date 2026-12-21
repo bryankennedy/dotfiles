@@ -4,7 +4,20 @@
 # -------------------------------------------------------------------
 # Shorthand
 # -------------------------------------------------------------------
-alias c='clear'
+# Clear the screen and keep the scrollback (DOT-61).
+# `clear` on macOS sends \e[3J first, and that sequence erases the scrollback.
+# The newlines move the screen content into the scrollback. Then \e[H\e[2J
+# clears the screen.
+# The unalias removes the old `c` alias from a shell that sources this file
+# again. With the alias in place, zsh stops at a parse error, and bash defines
+# `clear`, not `c`.
+unalias c 2>/dev/null
+c() {
+  local rows i
+  rows="${LINES:-$(tput lines 2>/dev/null || echo 24)}"
+  for ((i = 1; i < rows; i++)); do printf '\n'; done
+  printf '\033[H\033[2J'
+}
 alias g='grep'
 alias xx='exit'
 
