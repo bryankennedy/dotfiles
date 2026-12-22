@@ -30,11 +30,11 @@ describe("statusline.mjs output", () => {
 
   test("adds a bar for each rate limit behind an icon for its window when the session has them", () => {
     const five = { ...session, rate_limits: { five_hour: { used_percentage: 23.5 } } };
-    expect(plain(render(five))).toEndWith(" · ⏳ 5h ▓░░░░ 24%");
+    expect(plain(render(five))).toEndWith("project · ⏳ 5h ▓░░░░ 24% · 🧠 ▓▓░░░ 31% 63k/200k");
     const both = { ...session, rate_limits: { five_hour: { used_percentage: 23.5 }, seven_day: { used_percentage: 41 } } };
-    expect(plain(render(both))).toEndWith(" · ⏳ 5h ▓░░░░ 24% · 📅 7d ▓▓░░░ 41%");
+    expect(plain(render(both))).toEndWith("project · ⏳ 5h ▓░░░░ 24% · 📅 7d ▓▓░░░ 41% · 🧠 ▓▓░░░ 31% 63k/200k");
     const weekOnly = { ...session, rate_limits: { seven_day: { used_percentage: 41 } } };
-    expect(plain(render(weekOnly))).toEndWith(" · 📅 7d ▓▓░░░ 41%");
+    expect(plain(render(weekOnly))).toEndWith("project · 📅 7d ▓▓░░░ 41% · 🧠 ▓▓░░░ 31% 63k/200k");
   });
 
   test("shows the time left in each window in place of the window length", () => {
@@ -53,13 +53,13 @@ describe("statusline.mjs output", () => {
           now
         )
       );
-    expect(at(inMins(112), inMins(26 * 60))).toEndWith("⏳ 2h ▓░░░░ 24% · 📅 1d ▓▓░░░ 41%");
-    expect(at(inMins(45), inMins(5 * 24 * 60))).toEndWith("⏳ 45m ▓░░░░ 24% · 📅 5d ▓▓░░░ 41%");
-    expect(at(inMins(59.6), inMins(23.6 * 60))).toEndWith("⏳ 1h ▓░░░░ 24% · 📅 1d ▓▓░░░ 41%");
-    expect(at(inMins(0.2), inMins(20 * 60))).toEndWith("⏳ 5h ▓░░░░ 24% · 📅 20h ▓▓░░░ 41%");
+    expect(at(inMins(112), inMins(26 * 60))).toContain("⏳ 2h ▓░░░░ 24% · 📅 1d ▓▓░░░ 41%");
+    expect(at(inMins(45), inMins(5 * 24 * 60))).toContain("⏳ 45m ▓░░░░ 24% · 📅 5d ▓▓░░░ 41%");
+    expect(at(inMins(59.6), inMins(23.6 * 60))).toContain("⏳ 1h ▓░░░░ 24% · 📅 1d ▓▓░░░ 41%");
+    expect(at(inMins(0.2), inMins(20 * 60))).toContain("⏳ 5h ▓░░░░ 24% · 📅 20h ▓▓░░░ 41%");
     // A reset time in the past, or none, gives the window length.
-    expect(at(inMins(-5), undefined)).toEndWith("⏳ 5h ▓░░░░ 24% · 📅 7d ▓▓░░░ 41%");
-    expect(at("soon", null)).toEndWith("⏳ 5h ▓░░░░ 24% · 📅 7d ▓▓░░░ 41%");
+    expect(at(inMins(-5), undefined)).toContain("⏳ 5h ▓░░░░ 24% · 📅 7d ▓▓░░░ 41%");
+    expect(at("soon", null)).toContain("⏳ 5h ▓░░░░ 24% · 📅 7d ▓▓░░░ 41%");
   });
 
   test("the usage part is one link to the usage page, and nothing else is", () => {
@@ -69,7 +69,7 @@ describe("statusline.mjs output", () => {
     for (const line of [render(both), render(both, 110)]) {
       expect(line.split("\x1b]8;;").length - 1).toBe(2);
       expect(line.indexOf(open)).toBe(line.indexOf("⏳") - open.length);
-      expect(line).toEndWith(close);
+      expect(line.indexOf(close)).toBe(line.indexOf("41%") + "41%".length);
     }
     expect(render(session)).not.toContain("\x1b]8");
     expect(render(session, 110)).not.toContain("\x1b]8");
@@ -88,21 +88,24 @@ describe("statusline.mjs output", () => {
 
   test("places the three parts across the terminal width", () => {
     const both = { ...session, rate_limits: { five_hour: { used_percentage: 23.5 }, seven_day: { used_percentage: 41 } } };
-    const centre = "project · 🧠 ▓▓░░░ 31% 63k/200k";
+    const centre = "project · ⏳ 5h ▓░░░░ 24% · 📅 7d ▓▓░░░ 41%";
     const line = plain(render(both, 110));
     expect(line).toStartWith("🦊 Fable 5.2 ");
-    expect(line).toEndWith("     ⏳ 5h ▓░░░░ 24% · 📅 7d ▓▓░░░ 41%");
-    // The row is 106 columns after the margin; the centre part is 31 wide.
-    expect(Bun.stringWidth(line.slice(0, line.indexOf(centre)))).toBe(37);
+    expect(line).toEndWith("     🧠 ▓▓░░░ 31% 63k/200k");
+    // The row is 106 columns after the margin; the centre part is 43 wide.
+    expect(Bun.stringWidth(centre)).toBe(43);
+    expect(Bun.stringWidth(line.slice(0, line.indexOf(centre)))).toBe(31);
     expect(Bun.stringWidth(line)).toBe(106);
     expect(Bun.stringWidth(render(both, 110))).toBe(106);
   });
 
-  test("centres the directory and the bar when the session has no usage", () => {
+  test("centres the directory and puts the bar at the right edge when the session has no usage", () => {
     const line = plain(render(session, 100));
     expect(line).toStartWith("🦊 Fable 5.2 ");
-    expect(line).toEndWith("project · 🧠 ▓▓░░░ 31% 63k/200k");
-    expect(Bun.stringWidth(line)).toBe(63);
+    expect(line).toEndWith("     🧠 ▓▓░░░ 31% 63k/200k");
+    // The row is 96 columns; "project" is 7 wide and starts at column 44.
+    expect(Bun.stringWidth(line.slice(0, line.indexOf("project")))).toBe(44);
+    expect(Bun.stringWidth(line)).toBe(96);
   });
 
   test("puts an icon for the model family before the model name", () => {
@@ -123,7 +126,7 @@ describe("statusline.mjs output", () => {
 
   test("joins the usage with a dot when the line does not fit", () => {
     const both = { ...session, rate_limits: { five_hour: { used_percentage: 23.5 }, seven_day: { used_percentage: 41 } } };
-    const joined = "🦊 Fable 5.2 · project · 🧠 ▓▓░░░ 31% 63k/200k · ⏳ 5h ▓░░░░ 24% · 📅 7d ▓▓░░░ 41%";
+    const joined = "🦊 Fable 5.2 · project · ⏳ 5h ▓░░░░ 24% · 📅 7d ▓▓░░░ 41% · 🧠 ▓▓░░░ 31% 63k/200k";
     expect(plain(render(both, 0))).toBe(joined);
     expect(plain(render(both, 60))).toBe(joined);
   });

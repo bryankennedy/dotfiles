@@ -4,18 +4,19 @@
 // Claude Code sends the session data as JSON on stdin and shows what this
 // prints. One line in three parts: the model on the left behind an icon for
 // its name, with a face for the effort level after it; the directory and a bar
-// for the context window behind a 🧠 mark in the centre; and a bar for each
-// rate limit on the right when the session has them. Each usage bar sits
-// behind an icon for its window and the time left before the window resets.
-// Each bar takes its colour from its own percent. The right part is a link to
-// the usage page on claude.ai, in a terminal that supports OSC 8 links.
+// for each rate limit in the centre, when the session has them; and a bar for
+// the context window behind a 🧠 mark on the right. Each usage bar sits behind
+// an icon for its window and the time left before the window resets. Each bar
+// takes its colour from its own percent. The usage bars are a link to the
+// usage page on claude.ai, in a terminal that supports OSC 8 links.
 //
-//   🦊 Fable 5.2 🤔 high     dotfiles · 🧠 ▓▓░░░ 31% 62k/200k     ⏳ 2h ▓░░░░ 24% · 📅 1d ▓▓░░░ 41%
+//   🦊 Fable 5.2 🤔 high     dotfiles · ⏳ 2h ▓░░░░ 24% · 📅 1d ▓▓░░░ 41%     🧠 ▓▓░░░ 31% 62k/200k
 //
 // Claude Code sets COLUMNS to the terminal width before it runs the script
 // (its stdout is a pipe, so nothing else can read the width). Spaces place the
-// centre part in the middle of the row and the usage at the right edge. Without
-// COLUMNS, or when the line does not fit, the parts join with a dot instead.
+// centre part in the middle of the row and the context bar at the right edge.
+// Without COLUMNS, or when the line does not fit, the parts join with a dot
+// instead.
 //
 // This file is the one copy. Stow links it into ~/.claude on the Mac
 // (nix-darwin/flake.nix) and remote/install.sh links it on the VMs. Both set
@@ -29,7 +30,7 @@ import { basename } from "node:path";
 // The three bars have one width, so the line fits a 110-column row.
 const WIDTH = 5;
 // Claude Code indents the row, and a line that reaches the edge wraps. Four
-// columns of margin keeps the usage short of the edge.
+// columns of margin keeps the context bar short of the edge.
 const MARGIN = 4;
 const SEP = " · ";
 const RESET = "\x1b[0m";
@@ -105,15 +106,15 @@ export function render(d, columns = 0, now = Date.now()) {
 
   const model = d?.model?.display_name;
   const lead = [model ? `${icon(model)} ${model}` : "", effort(d?.effort?.level)].filter(Boolean).join(" ");
+  const limits = usage(d, now);
   const centre = [
     basename(d?.workspace?.current_dir ?? d?.cwd ?? ""),
-    // The percent alone hides the window size, which is 200k or 1M by model.
-    `🧠 ${bar(pct, WIDTH)} ${pct}% ${k(cw.total_input_tokens)}/${k(cw.context_window_size)}`,
+    limits.length ? link(USAGE_URL, limits.join(SEP)) : "",
   ]
     .filter(Boolean)
     .join(SEP);
-  const limits = usage(d, now);
-  const right = limits.length ? link(USAGE_URL, limits.join(SEP)) : "";
+  // The percent alone hides the window size, which is 200k or 1M by model.
+  const right = `🧠 ${bar(pct, WIDTH)} ${pct}% ${k(cw.total_input_tokens)}/${k(cw.context_window_size)}`;
 
   // Bun.stringWidth skips the colour codes and counts the emoji as two cells.
   const [wLeft, wCentre, wRight] = [lead, centre, right].map((s) => Bun.stringWidth(s));
