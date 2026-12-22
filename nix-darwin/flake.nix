@@ -136,8 +136,12 @@
         # from the built-in root store. At the locked nixpkgs rev the alias
         # still ships 24.21.0, because the 24.22.1 bump is in staging, and
         # nodejs_26 ships 26.12.1 (INFRA-264, docs/decisions/INFRA-264.md).
-        # Node 26 becomes Active LTS on 2026-10-28. Go back to the alias when
-        # nixpkgs points it at 26.
+        # Node 26 becomes Active LTS on 2026-10-28. Keep the major attribute.
+        # The alias moves with nixpkgs. This major is the fleet's Node major,
+        # and NODE_VERSION in remote/install.sh has the same major.
+        # infrastructure's runtime-pins check and
+        # tests/remote/install-node.test.js compare the two (INFRA-230).
+        # Move both together.
         pkgs.nodejs_26
         pkgs.google-clasp
         # OpenSSH with FIDO security key support, which Apple's build lacks

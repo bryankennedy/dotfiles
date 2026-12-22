@@ -381,10 +381,117 @@ else
   fi
 fi
 
+# --- Node -----------------------------------------------------------------
+green "\nNode"
+# Node LTS on PATH, so `bunx wrangler` runs wrangler under Node, as its node
+# shebang asks. With no node on PATH, bunx falls back to Bun's runtime, which
+# wrangler does not support (INFRA-160, INFRA-230). This step installs the
+# nodejs.org tarball and checks it against a literal digest, as for bun. The major of
+# NODE_VERSION must equal the major of the Mac's pkgs.nodejs_NN in
+# nix-darwin/flake.nix; infrastructure's runtime-pins check compares them.
+# To bump: change all three lines. Hash each tarball yourself, compare it
+# with the release's SHASUMS256.txt, and check the signature of that file
+# with a key from github.com/nodejs/release-keys.
+NODE_VERSION=26.15.1
+NODE_SHA256_X64=1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd
+NODE_SHA256_ARM64=445cbe20f8dd106dabd470c81bcb0f7758684dac81dc2b68dffcb8af6de927b5
+# This script owns ~/.local/bin/node, a link into ~/.local/share/node, and
+# replaces it when it is not NODE_VERSION, as with bun (INFRA-260). A
+# ~/.local/bin/node that is not a link into ~/.local/share/node belongs to
+# something else: it goes to the backup directory before the link replaces
+# it. remote/bashrc puts ~/.local/bin on PATH before the system directories,
+# in every shell, so this node wins over a distribution one. Only node is
+# linked: npm, npx and corepack stay off PATH. bunx is the one package runner.
+node_root="$HOME/.local/share/node"
+node_link="$HOME/.local/bin/node"
+node_have=""
+node_probe=("$node_link" --version)
+if command -v timeout &> /dev/null; then
+  node_probe=(timeout 10 "${node_probe[@]}")
+fi
+if [ -e "$node_link" ] || [ -L "$node_link" ]; then
+  node_have="$("${node_probe[@]}" 2>/dev/null </dev/null)" || node_have=""
+  node_have="${node_have#v}"
+  node_have="${node_have:-unrunnable}"
+fi
+if [ "$node_have" = "$NODE_VERSION" ]; then
+  export PATH="$HOME/.local/bin:$PATH"
+  dim "  node $NODE_VERSION already installed"
+else
+  if [ -n "$node_have" ]; then
+    green "  replacing node $node_have with $NODE_VERSION..."
+  else
+    green "  installing node..."
+  fi
+  # nodejs.org builds for glibc only, so nothing on musl (Alpine).
+  node_build=""
+  node_sha256=""
+  if [ -f /etc/alpine-release ]; then
+    :
+  elif [ "$(uname -m)" = x86_64 ]; then
+    node_build=x64
+    node_sha256=$NODE_SHA256_X64
+  elif [ "$(uname -m)" = aarch64 ] || [ "$(uname -m)" = arm64 ]; then
+    node_build=arm64
+    node_sha256=$NODE_SHA256_ARM64
+  fi
+  if [ -z "$node_build" ]; then
+    red "  skipped node: no pinned build for $(uname -m) on this libc"
+    if [ -n "$node_have" ]; then
+      exit 1
+    fi
+  else
+    node_name="node-v${NODE_VERSION}-linux-${node_build}"
+    mkdir -p "$node_root" "$HOME/.local/bin"
+    # A run that was stopped during the download leaves its install
+    # directory. Nothing else writes .install.* here.
+    rm -rf "$node_root"/.install.*
+    node_foreign=""
+    if { [ -e "$node_link" ] || [ -L "$node_link" ]; } \
+       && [[ "$(readlink "$node_link" 2>/dev/null)" != "$node_root/"* ]]; then
+      node_foreign=1
+    fi
+    # Under node_root, not /tmp, for the same reason as bun: --version runs
+    # the new binary before the link moves, and /tmp can be noexec. The tree
+    # moves into place with one rename, and the link moves with a second.
+    # A process that runs the old node keeps its open copy.
+    node_tmp="$(mktemp -d "$node_root/.install.XXXXXX")"
+    if curl -fsSL --retry 3 -o "$node_tmp/node.tar.gz" \
+         "https://nodejs.org/dist/v${NODE_VERSION}/${node_name}.tar.gz" \
+       && echo "${node_sha256}  $node_tmp/node.tar.gz" | sha256sum -c --quiet - \
+       && tar -xzf "$node_tmp/node.tar.gz" -C "$node_tmp" \
+       && [ "$("$node_tmp/$node_name/bin/node" --version </dev/null)" = "v$NODE_VERSION" ] \
+       && rm -rf "${node_root:?}/$node_name" \
+       && mv "$node_tmp/$node_name" "$node_root/$node_name" \
+       && ln -s "$node_root/$node_name/bin/node" "$node_tmp/node" \
+       && { [ -z "$node_foreign" ] || { mkdir -p "$BACKUP_DIR" && mv "$node_link" "$BACKUP_DIR/node"; }; } \
+       && mv -Tf "$node_tmp/node" "$node_link"; then
+      export PATH="$HOME/.local/bin:$PATH"
+      green "  installed node $NODE_VERSION ($node_build)"
+      if [ -n "$node_foreign" ]; then
+        dim "  moved the earlier ~/.local/bin/node to $BACKUP_DIR/node"
+      fi
+      rm -rf "$node_tmp"
+      # Earlier versions: nothing links to them now.
+      for node_old in "$node_root"/node-v*; do
+        if [ -d "$node_old" ] && [ "$node_old" != "$node_root/$node_name" ]; then
+          rm -rf "$node_old"
+        fi
+      done
+    else
+      # Fatal, as for bun: with no node, wrangler runs on Bun's runtime with
+      # no error. A failed replace keeps the old node and its link.
+      rm -rf "$node_tmp"
+      red "  node install failed: download, digest or run check (v$NODE_VERSION, $node_build)"
+      exit 1
+    fi
+  fi
+fi
+
 # --- Claude Code settings --------------------------------------------------
 # Enable standard plugins and set fleet-wide preferences by merging into
-# ~/.claude/settings.json. Runs after Bun so a JS runtime is available
-# (prefers an existing node, falls back to the bun installed above).
+# ~/.claude/settings.json. Runs after Bun and Node so a JS runtime is
+# available. It prefers node, and falls back to the bun installed above.
 # Idempotent — only sets the keys it manages.
 green "\nClaude Code settings"
 CLAUDE_JS_RUNTIME=""

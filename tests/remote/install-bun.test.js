@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { ROOT } from "../lib/repo.js";
 
 const PIN = readFileSync(join(ROOT, "remote/install.sh"), "utf8").match(/^\s*BUN_VERSION=(\S+)\s*$/m)[1];
+const NODE_PIN = readFileSync(join(ROOT, "remote/install.sh"), "utf8").match(/^\s*NODE_VERSION=(\S+)\s*$/m)[1];
 
 let home, env;
 
@@ -38,6 +39,11 @@ beforeEach(() => {
   script(join(stubs, "sudo"), 'echo "test stub: install.sh reached for sudo" >&2; exit 1');
   // The script stops on Darwin (DOT-58). Report Linux, so the suite also runs on the Mac.
   script(join(stubs, "uname"), linuxUname);
+  // A node at NODE_VERSION in ~/.local/bin, so the installer keeps it and never
+  // downloads one. It answers --version with the pin and runs everything else
+  // on the bun that runs this suite (the Claude Code settings step uses it).
+  mkdirSync(join(home, ".local", "bin"), { recursive: true });
+  script(join(home, ".local", "bin", "node"), `[ "$1" = --version ] && { echo v${NODE_PIN}; exit 0; }; exec ${process.execPath} "$@"`);
   env = { HOME: home, DOTFILES_DIR: ROOT, PATH: `${stubs}:${process.env.PATH}` };
 });
 

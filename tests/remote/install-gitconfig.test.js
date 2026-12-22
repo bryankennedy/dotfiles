@@ -4,14 +4,16 @@
 // These run the real installer against a throwaway $HOME, with DOTFILES_DIR
 // pointed at this checkout so it never clones. The network installs are kept
 // out of reach: zoxide and infocmp are stubbed as already present, bun is the
-// one running this test, and curl and sudo are stubs that fail the run if the
-// script ever reaches for them.
+// one running this test, node is a stub at the pin, and curl and sudo are stubs
+// that fail the run if the script ever reaches for them.
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT } from "../lib/repo.js";
+
+const NODE_PIN = readFileSync(join(ROOT, "remote/install.sh"), "utf8").match(/^\s*NODE_VERSION=(\S+)\s*$/m)[1];
 
 const FORGE = "https://forge.example.invalid";
 const HELPER = "!/usr/local/bin/tea login helper";
@@ -33,6 +35,13 @@ beforeEach(() => {
     writeFileSync(join(stubs, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(stubs, name), 0o755);
   }
+  // A node at NODE_VERSION in ~/.local/bin, so the installer keeps it and never
+  // downloads one. It answers --version with the pin and runs everything else
+  // on the bun that runs this suite (the Claude Code settings step uses it).
+  const node = join(home, ".local", "bin", "node");
+  mkdirSync(join(home, ".local", "bin"), { recursive: true });
+  writeFileSync(node, `#!/bin/sh\n[ "$1" = --version ] && { echo v${NODE_PIN}; exit 0; }; exec ${process.execPath} "$@"\n`);
+  chmodSync(node, 0o755);
   // A minimal environment, so a GIT_CONFIG_GLOBAL or XDG_CONFIG_HOME on the
   // machine running the suite cannot point git somewhere other than $HOME.
   env = { HOME: home, DOTFILES_DIR: ROOT, PATH: `${stubs}:${process.env.PATH}` };

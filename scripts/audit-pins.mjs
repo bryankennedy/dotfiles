@@ -4,8 +4,9 @@
 // Four files pin code that is fetched over the network and run or unpacked
 // into an agent's path:
 //
-//   remote/install.sh (the fleet) pins bun to an exact release (BUN_VERSION) and zoxide
-//   to the commit sha of its installer script (finding 3).
+//   remote/install.sh (the fleet) pins bun to an exact release (BUN_VERSION), Node to an
+//   exact release (NODE_VERSION), and zoxide to the commit sha of its installer script
+//   (finding 3).
 //
 //   nix-darwin/flake.nix (the Mac) pins bun itself (bunVersion) and its bun globals — wrangler and
 //   vite — to exact npm versions, and ghostty-font to a commit of its GitHub
@@ -51,8 +52,10 @@ const die = (m) => { console.error(`audit-pins: ${m}`); process.exit(1); };
 // changes, fail loudly instead of silently reporting a stale pin as current.
 const sh = read("remote/install.sh");
 const bunPin = sh.match(/^\s*BUN_VERSION=([0-9]+\.[0-9]+\.[0-9]+)\s*$/m)?.[1];
+const nodePin = sh.match(/^\s*NODE_VERSION=([0-9]+\.[0-9]+\.[0-9]+)\s*$/m)?.[1];
 const zoxidePin = sh.match(/zoxide\/([0-9a-f]{40})\/install\.sh/)?.[1];
 if (!bunPin) die(`could not find the bun version pin in remote/install.sh — did the install line change shape?`);
+if (!nodePin) die(`could not find the node version pin in remote/install.sh — did the install line change shape?`);
 if (!zoxidePin) die(`could not find the zoxide installer-sha pin in remote/install.sh — did the install line change shape?`);
 
 const flake = read("nix-darwin/flake.nix");
@@ -108,9 +111,21 @@ const bunLatest = async () => {
   const rel = await gh("https://api.github.com/repos/oven-sh/bun/releases/latest");
   return (rel.tag_name || "").replace(/^bun-v/, "");
 };
+// The node pin moves within its major. The major is a fleet decision, and
+// infrastructure's runtime-pins check holds it to the Mac's nodejs_NN. So
+// "latest" is the newest release of the same major line. Node ships its
+// security fixes as patch releases of each LTS line.
+const nodeLatest = async () => {
+  const r = await fetch("https://nodejs.org/dist/index.json", { headers: { "user-agent": "audit-pins" } });
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+  const major = nodePin.split(".")[0];
+  // index.json lists the newest release first.
+  return ((await r.json()).find((rel) => rel.version?.startsWith(`v${major}.`))?.version || "").replace(/^v/, "");
+};
 const checks = [
   { name: "bun", where: "remote/install.sh", pinned: bunPin, latest: bunLatest, kind: "version" },
   { name: "bun (Mac)", where: "nix-darwin/flake.nix", pinned: macBunPin, latest: bunLatest, kind: "version" },
+  { name: "node", where: "remote/install.sh", pinned: nodePin, latest: nodeLatest, kind: "version" },
   {
     name: "zoxide",
     where: "remote/install.sh",

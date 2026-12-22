@@ -16,12 +16,16 @@ DOTFILES_DIR="${DOTFILES_DIR:-$HOME/.dotfiles}"
 # single source of truth for GH_HOST, not one of two.
 [ -f "$HOME/.bashrc.local" ] && source "$HOME/.bashrc.local"
 
-# --- Non-interactive guard ------------------------------------------------
-[[ $- != *i* ]] && return
-
 # --- PATH -----------------------------------------------------------------
+# Also BEFORE the interactive guard. `ssh host cmd` and `bash -lc` stop at
+# the guard, and they must find the pinned bun and node too. With no node on
+# PATH, `bunx wrangler` runs wrangler on Bun's runtime (INFRA-230). Plain
+# exports only, as above.
 export BUN_INSTALL="$HOME/.bun"
 export PATH="$HOME/bin:$HOME/.local/bin:$HOME/go/bin:$BUN_INSTALL/bin:$PATH"
+
+# --- Non-interactive guard ------------------------------------------------
+[[ $- != *i* ]] && return
 
 # --- Editor ---------------------------------------------------------------
 export EDITOR="vim"

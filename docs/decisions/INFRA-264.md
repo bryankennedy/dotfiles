@@ -11,3 +11,5 @@
 **Residual.** `pkgs.mermaid-cli` and `pkgs.google-clasp` carry their own copy of nixpkgs' nodejs (24.21.0). They are not the `node` on `PATH`. They follow the alias and are fixed by the next flake update after the staging merge.
 
 **Reassess** when `pkgs.nodejs` in nixpkgs-unstable points at Node 26. Then put the alias back so the Mac follows nixpkgs' default line again. A flake update alone does not change the attribute, so this needs a hand edit.
+
+**Superseded in part by INFRA-230 (2026-12-21).** Do not put the alias back. The VMs now install Node from `NODE_VERSION` in `remote/install.sh`, and its major must equal the major of the Mac's `nodejs_NN`. A floating alias would change the Mac's major with no change to that pin.
