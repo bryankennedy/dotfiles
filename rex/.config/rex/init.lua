@@ -45,6 +45,73 @@ rex.bind("repeat/shift+right", "pane.resize", { amount = 5, direction = "right" 
 rex.bind("repeat/shift+up", "pane.resize", { amount = 5, direction = "up" })
 rex.bind("repeat/shift+down", "pane.resize", { amount = 5, direction = "down" })
 
+-- Open a second app window, show a local session in it, and give it the focus.
+--
+-- The session is the one with the label `local`. The action creates it only
+-- when it is missing. `session=LABEL` names another session. `client=LABEL`
+-- names the app when the action runs from the CLI.
+--
+-- The Rex app runs an action on the Mac, but a `rex.call` goes to the server
+-- of the focused session, which can be a VM. So the action runs the `rex` CLI,
+-- which uses the server of this machine when no REX_ variable names another.
+--
+-- The app starts its server with a PATH that does not hold `rex`, so the
+-- action uses the CLI inside Rex.app. On a VM, `rex` is on the PATH.
+local APP_CLI = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+
+local function rex_cli()
+  local file = io.open(APP_CLI, "r")
+  if file == nil then return "rex" end
+  file:close()
+  return APP_CLI
+end
+
+-- Runs the CLI against the server of this machine and returns its JSON output.
+local LOCAL_ENV = { REX_SERVER = false, REX_SESSION = false, REX_BLOCK = false, REX_CLIENT = false }
+
+local function local_rex(...)
+  local out, err = rex.exec({ rex_cli(), ... }, { env = LOCAL_ENV, timeout = 10 })
+  if out == nil or not out.ok then
+    error("the local rex command failed: " .. tostring(err or out.stderr), 0)
+  end
+  return rex.json.decode(out.stdout)
+end
+
+local function local_session(label)
+  for _, s in ipairs(local_rex("ls", "--json").sessions or {}) do
+    if s.label == label then return s.session_id end
+  end
+  return local_rex("new", label, "--cwd", os.getenv("HOME"), "--json").session_id
+end
+
+-- Opens the window, then shows the session in it. The second command starts
+-- when the new window has the focus, so the session goes to that window.
+-- `rex.client.queue` can put the session in the first window instead, behind
+-- the new one. The commands run detached, so the action does not wait for the
+-- app that waits for the action. They need Remote Control in the Rex app.
+local OPEN_AND_SHOW = [[
+"$1" -C "$2" do client.window.new && "$1" -C "$2" do session.select session_id="$3"
+]]
+
+rex.action({
+  name = "local_window",
+  title = "Open a Local Window",
+  description = "Opens a second window and shows the `local` session of this machine.",
+  category = "Sessions",
+  args = { session = "string?", client = "string?" },
+  run = function(ctx, args)
+    if ctx.client_id == nil then error("local_window needs the Rex app", 0) end
+    local id = local_session(args.session or "local")
+    local client = args.client or ctx.client_id
+    local _, err = rex.exec.start(
+      { "/bin/sh", "-c", OPEN_AND_SHOW, "sh", rex_cli(), client, id },
+      { env = LOCAL_ENV, detach = true }
+    )
+    if err ~= nil then error("could not open the window: " .. tostring(err), 0) end
+  end,
+})
+rex.bind("ctrl+a>shift+n", "local_window")
+
 -- Default sessions (INFRA-450).
 --
 -- The `bootstrap` action creates each default session that the server does
