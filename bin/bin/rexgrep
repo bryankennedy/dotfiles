@@ -1,0 +1,237 @@
+#!/usr/bin/env node
+// rexgrep — search the screen and the scrollback of every Rex pane on this
+// machine, and show which panes match.
+//
+// Rex 1.0 can search one pane only (Find, and copy mode). This script lists the
+// panes of every session, reads each one with `rex capture`, and does the
+// search itself. See USAGE below for the options.
+//
+// Three facts about Rex 1.0.1 shape the code:
+//   - Inside a Rex pane, `rex capture -b ID` looks in the session of that pane
+//     only, also for a full ID. So each call names the session with -s.
+//   - `rex block focus` changes the focus on the server. The app does not move
+//     to that tab or session. The `session.select` action of the app does, and
+//     it needs Remote Control (Settings > General > Client Info).
+//   - `rex` starts a server when none runs. --autostart=false stops that.
+//
+// Node runs this script, not Bun: Bun 1.4 removes a `--` that comes first, so
+// `rexgrep -- --dry-run` would fail.
+//
+// The script only reads, except that -j focuses one pane. A pane can hold a
+// secret, so the captured text stays in memory and never goes to a file or to
+// a command line.
+
+import { spawnSync } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
+import { parseArgs as parse } from "node:util";
+
+const USAGE = `usage: rexgrep [-E] [-s] [-c] [-j] [-n N] [--] TEXT
+
+Search the screen and the scrollback of every Rex pane on this machine. TEXT is
+literal, and the search ignores case. The current pane is not searched.
+
+  -E, --regex            TEXT is a JavaScript regular expression
+  -s, --case-sensitive   match upper case and lower case exactly
+  -n, --max-count N      show the last N matching lines of each pane (default 5)
+  -c, --include-current  search the current pane too
+  -j, --jump             pick a matching pane with fzf, and go to it in the app
+  -h, --help             show this help
+
+Put -- before a TEXT that starts with a dash: rexgrep -- --dry-run
+
+Exit status: 0 a pane matched, 1 no pane matched, 2 an error. When a pane cannot
+be read, rexgrep warns and continues. If no other pane matched, it exits 2.
+
+Limits:
+  - It does not search Rex servers on other machines, such as exe.dev VMs.
+  - It does not search Claude Code transcripts.
+  - A full-screen program (Claude Code, vim, less) has no scrollback in Rex. For
+    such a pane, rexgrep sees only the text that is on the screen now.`;
+
+const MAC_SERVER =
+  "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
+
+/** The options of the command line. Throws on one that is not valid. */
+function parseArgs(args) {
+  const { values, positionals } = parse({
+    args,
+    allowPositionals: true,
+    options: {
+      regex: { type: "boolean", short: "E", default: false },
+      "case-sensitive": { type: "boolean", short: "s", default: false },
+      "max-count": { type: "string", short: "n", default: "5" },
+      "include-current": { type: "boolean", short: "c", default: false },
+      jump: { type: "boolean", short: "j", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+  if (values.help) return { help: true };
+  if (positionals.length !== 1) throw new Error(`expected one TEXT, got ${positionals.length}. Quote a TEXT with spaces`);
+  const [text] = positionals;
+  if (!text || text.includes("\n")) throw new Error("TEXT must be one line that is not empty");
+  if (!/^[1-9]\d*$/.test(values["max-count"])) throw new Error("-n needs a whole number of 1 or more");
+  return {
+    pattern: toRegExp(text, values.regex, values["case-sensitive"]),
+    max: Number(values["max-count"]),
+    current: values["include-current"],
+    jump: values.jump,
+  };
+}
+
+/** The RegExp for a query. A literal query has its special characters escaped. */
+function toRegExp(text, regex, caseSensitive) {
+  // JavaScript accepts [[:digit:]] and gives it a different meaning.
+  if (regex && /\[\[?\^?:\w+:\]/.test(text)) throw new Error("-E has no POSIX classes such as [[:digit:]]. Use \\d, \\s or \\w");
+  return new RegExp(regex ? text : text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"), caseSensitive ? "" : "i");
+}
+
+const isExecutable = (path) => {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile(); // A directory is executable too.
+  } catch {
+    return false;
+  }
+};
+const onPath = (name) => (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((d) => join(d, name)).find(isExecutable);
+
+function findRex() {
+  const found = [onPath("rex"), join(homedir(), MAC_SERVER)].find((p) => p && isExecutable(p));
+  if (!found) throw new Error("no rex command on PATH or in the Rex app");
+  return found;
+}
+
+/** Runs rex and returns its output. Throws with the first line of its error. */
+function rex(...args) {
+  const r = spawnSync(rex.path, ["--autostart=false", "--timeout", "30s", ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: Infinity,
+  });
+  if (r.error) throw r.error;
+  if (r.status !== 0) {
+    throw new Error(r.stderr.trim().split("\n")[0].replace(/^Error: /, "") || `rex ended with ${r.status ?? r.signal}`);
+  }
+  return r.stdout;
+}
+
+const rexJson = (...args) => JSON.parse(rex(...args));
+const warn = (message) => console.error(`rexgrep: ${message}`);
+// A label or a line can hold a control character. Do not send it to the terminal.
+const clean = (s) => String(s ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+
+/** The terminal panes of one session, each with the place where it is. */
+function listPanes(session) {
+  const { windows } = rexJson("session", "inspect", session.session_id, "--json");
+  return rexJson("block", "ls", "-s", session.session_id, "--json")
+    .blocks.filter((b) => b.creator_name === "com.superlogical.terminal")
+    .map((b) => {
+      const at = windows.findIndex((w) => w.window_id === b.window_id);
+      const tab = at < 0 ? "no tab" : `tab ${at + 1} (${windows[at].label})`;
+      return {
+        id: b.block_id,
+        session: session.session_id,
+        window: b.window_id,
+        owner: b.owner,
+        place: `${session.label} > ${tab} > ${b.label}`,
+      };
+    });
+}
+
+/** The working directory of the program in a pane, or "" when Rex has none. */
+function cwd(pane) {
+  try {
+    const p = rexJson("block", "call", "-s", pane.session, "-b", pane.id, "process");
+    const dir = p.foreground?.cwd ?? "";
+    const home = homedir();
+    return dir === home || dir.startsWith(`${home}/`) ? `~${dir.slice(home.length)}` : dir;
+  } catch {
+    return ""; // Only the heading uses it.
+  }
+}
+
+/** Lets the owner pick one result in fzf. Returns null when they pick none. */
+function pick(results) {
+  const input = results.map((r, i) => `${i}\t${r.heading}\n${r.lines.join("\n")}`).join("\0");
+  const args = ["--read0", "--no-multi", "--delimiter=\t", "--with-nth=2..", "--layout=reverse", "--prompt=pane> "];
+  const r = spawnSync("fzf", args, { input, encoding: "utf8", stdio: ["pipe", "pipe", "inherit"], maxBuffer: Infinity });
+  if (r.error) throw r.error;
+  if (r.status === 1 || r.status === 130) return null; // no match in fzf, or Esc
+  if (r.status !== 0) throw new Error(`fzf ended with ${r.status ?? r.signal}`);
+  return results[parseInt(r.stdout, 10)].pane;
+}
+
+/** Shows a pane in the app that shows the current pane, or in the only app. */
+function jump(pane, client) {
+  if (!pane.window) throw new Error(`${pane.id} is not in a tab, so the app cannot show it`);
+  rex("block", "focus", "-s", pane.session, pane.id);
+  try {
+    const select = ["do", "session.select", `session_id=${pane.session}`, `window_id=${pane.window}`];
+    rex(...(client ? ["-C", client] : []), ...select);
+  } catch (err) {
+    throw new Error(`the pane has the focus on the server, but the app did not go to it: ${err.message}`);
+  }
+}
+
+function main(argv) {
+  const opts = parseArgs(argv);
+  if (opts.help) {
+    console.log(USAGE);
+    return 0;
+  }
+  if (opts.jump && !onPath("fzf")) throw new Error("-j needs fzf, and it is not on PATH");
+  rex.path = findRex();
+
+  let failed = 0;
+  const attempt = (what, fn) => {
+    try {
+      return fn();
+    } catch (err) {
+      failed++;
+      warn(`could not ${what}: ${err.message}`);
+      return null;
+    }
+  };
+
+  const { sessions } = rexJson("session", "ls", "--json");
+  const panes = sessions.flatMap((s) => attempt(`list the panes of session ${clean(s.label)}`, () => listPanes(s)) ?? []);
+  const here = process.env.REX_BLOCK;
+
+  const bold = process.stdout.isTTY && !process.env.NO_COLOR ? (s) => `\x1b[1m${s}\x1b[0m` : (s) => s;
+  const results = [];
+  for (const pane of panes) {
+    if (pane.id === here && !opts.current) continue;
+    const text = attempt(`read ${clean(pane.place)} ${pane.id}`, () =>
+      rex("capture", "-s", pane.session, "-b", pane.id, "--unwrap"),
+    );
+    if (text === null) continue;
+    const hits = text.split("\n").map((l) => clean(l).trimEnd()).filter((l) => opts.pattern.test(l));
+    if (!hits.length) continue;
+    const lines = hits.slice(-opts.max);
+    const count = hits.length > lines.length ? `  (last ${lines.length} of ${hits.length} matches)` : "";
+    const heading = `== ${clean([pane.place, cwd(pane), pane.id].filter(Boolean).join("  "))}${count}`;
+    results.push({ pane, heading, lines });
+    if (!opts.jump) console.log(`${bold(heading)}\n${lines.join("\n")}\n`);
+  }
+
+  if (!results.length) {
+    if (failed) warn("no match in the panes that it read, but the search is not complete");
+    else warn("no matches");
+    return failed ? 2 : 1;
+  }
+  if (opts.jump) {
+    const pane = pick(results);
+    if (pane) jump(pane, panes.find((p) => p.id === here)?.owner);
+  }
+  return 0;
+}
+
+// exitCode and not exit(), so that a pipe gets all of the output.
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (err) {
+  warn(`${err.message}${err.code?.startsWith?.("ERR_PARSE_ARGS") ? "\nSee rexgrep --help" : ""}`);
+  process.exitCode = 2;
+}
