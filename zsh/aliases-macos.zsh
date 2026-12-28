@@ -9,6 +9,18 @@
 alias a='antigravity'
 
 # -------------------------------------------------------------------
+# Codex
+# -------------------------------------------------------------------
+
+# The ChatGPT app holds the Codex CLI, but does not put it on PATH. A codex
+# that is on PATH, such as the Homebrew cask, wins over this alias.
+_codex_app=/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
+if [[ -x "$_codex_app" ]] && (( ! $+commands[codex] )); then
+  alias codex="$_codex_app"
+fi
+unset _codex_app
+
+# -------------------------------------------------------------------
 # Nix-Darwin
 # -------------------------------------------------------------------
 
