@@ -38,6 +38,8 @@ The repository is structured so that running `stow <package>` from the root syml
 
   The Rex app keeps a host list of its own (Settings > Remote Hosts), and it shows the sessions of those hosts only. It does not read the list of the `rex` command. `bin/bin/rex-app-hosts` adds each host of `rex hosts list` that the app does not have. The app writes its list again each time it connects, so the script asks the owner to quit the app, writes the list, and opens the app again. It only adds a host. Run it after `rex-up` registers a new host.
 
+  A launchd user agent in `nix-darwin/flake.nix` runs `nix-darwin/scripts/rex-server-start.sh` at each login. The script starts the local Rex server when it does not run, and the server restores its sessions (`docs/decisions/DOT-62.md`).
+
   `zsh/profile.zsh` puts the `rex` CLI back on `PATH` in a Rex terminal, because nix-darwin sets `PATH` again as each shell starts.
 
 ### Manual Stow (optional)

@@ -224,6 +224,22 @@
         };
       };
 
+      # Starts the local Rex server at login, so the Mac sessions are there when
+      # the Rex app opens (docs/decisions/DOT-62.md). The script exits when the
+      # server is up, and Rex keeps the server as a launchd job of its own.
+      # KeepAlive runs the script again only after a failed start.
+      launchd.user.agents.rex-server = {
+        serviceConfig = {
+          Label = "com.bryan.rex-server";
+          ProgramArguments = [ "${pkgs.bash}/bin/bash" "${./scripts/rex-server-start.sh}" ];
+          WorkingDirectory = homeDir;
+          StandardOutPath = "${homeDir}/Library/Logs/rex-server-stdout.log";
+          StandardErrorPath = "${homeDir}/Library/Logs/rex-server-stderr.log";
+          RunAtLoad = true;
+          KeepAlive.SuccessfulExit = false;
+        };
+      };
+
       # --- HOMEBREW CONFIGURATION START ---
       # This part installs/manages Homebrew itself
       nix-homebrew = {
