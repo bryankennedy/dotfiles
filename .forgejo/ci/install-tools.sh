@@ -18,6 +18,8 @@
 # mean pinning every transitive dependency too.
 set -eu
 
+BUN_ARM64_SHA256=baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e
+
 DOWNLOAD_CACHE_DIR=/root/.cache/ci-downloads
 
 CLAUDE_TGZ_SHA256=e960c4437f6f99648437784db43e04ad5f12711aecd710864f96876f94c2fc1a
@@ -74,13 +76,31 @@ apt_install() {
 }
 
 install_bun() {
-  fetch "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" \
-    "$BUN_SHA256" "$tmp/bun.zip"
+  # The job's architecture selects the release file and its digest
+  # (INFRA-534): one runner is x86_64, and one is aarch64.
+  # No host name here: the kit sync copies this function into public
+  # repositories.
+  case "$(uname -m)" in
+    x86_64)
+      bun_dir=bun-linux-x64
+      fetch "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" \
+        "$BUN_SHA256" "$tmp/bun.zip"
+      ;;
+    aarch64)
+      bun_dir=bun-linux-aarch64
+      fetch "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-aarch64.zip" \
+        "$BUN_ARM64_SHA256" "$tmp/bun.zip"
+      ;;
+    *)
+      echo "install_bun: no pinned bun for $(uname -m)" >&2
+      exit 1
+      ;;
+  esac
   # node:22-trixie ships unzip, so this costs nothing today; it keeps a
   # slimmer image from failing every job that installs bun (argus, #107).
   command -v unzip >/dev/null || apt_install unzip
   unzip -q -o "$tmp/bun.zip" -d "$tmp"
-  install -m 0755 "$tmp/bun-linux-x64/bun" /usr/local/bin/bun
+  install -m 0755 "$tmp/$bun_dir/bun" /usr/local/bin/bun
   bun --version
 }
 
@@ -88,6 +108,12 @@ install_bun() {
 # and bun does not run lifecycle scripts for dependencies it has not been told
 # to trust.
 install_claude() {
+  # The review runs on the x64 runner only (`runs-on: review`), so only the x64 file has
+  # a pin. Stop here on another architecture: the x64 file cannot run there.
+  if [ "$(uname -m)" != x86_64 ]; then
+    echo "install_claude: the pinned Claude Code is for x86_64, and this job runs on $(uname -m)" >&2
+    exit 1
+  fi
   cached="$CLAUDE_CACHE_DIR/claude"
   if [ -f "$cached" ] && echo "$CLAUDE_BIN_SHA256  $cached" | sha256sum -c --quiet - 2>/dev/null; then
     echo "claude ${CLAUDE_CODE_VERSION}: restored from the runner cache, digest verified"
