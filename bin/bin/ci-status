@@ -1,0 +1,38 @@
+#!/bin/sh
+# ci-status: show the state of the CI runner on this Mac (INFRA-534): the VM,
+# the network rules of the VM, the runner, and the job containers. It changes
+# nothing. It exits 1 only when the runner is active and the network rules
+# are not in place.
+set -eu
+
+VM=${CI_VM:-ci}
+guest() { limactl shell --workdir / "$VM" "$@"; }
+
+command -v limactl >/dev/null 2>&1 || { echo "ci-status: limactl is not on PATH. Run darwin-rebuild first." >&2; exit 1; }
+
+if ! limactl list --quiet | grep -qx "$VM"; then
+  echo "vm:      not built (run \`make mac-ci\` in the infrastructure repository)"
+  exit 0
+fi
+
+status=$(limactl list --format '{{.Status}}' "$VM")
+echo "vm:      $status"
+if [ "$status" != Running ]; then
+  echo "runner:  stopped with the VM"
+  exit 0
+fi
+
+guest sudo sh -s <<'GUEST'
+if /usr/local/sbin/forgejo-ci-fence check >/dev/null 2>&1; then fence=ok; else fence="NOT in place"; fi
+runner=$(systemctl is-active forgejo-runner.service 2>/dev/null || true)
+echo "fence:   $fence"
+echo "runner:  ${runner:-unknown}"
+jobs=$(docker ps --format '{{.Names}}  {{.Status}}' 2>/dev/null || true)
+if [ -n "$jobs" ]; then
+  echo "jobs:    $(printf '%s\n' "$jobs" | wc -l | tr -d ' ') container(s)"
+  printf '%s\n' "$jobs" | sed 's/^/         /'
+else
+  echo "jobs:    none"
+fi
+[ "$fence" = ok ] || [ "$runner" != active ]
+GUEST

@@ -1,0 +1,39 @@
+#!/bin/sh
+# ci-on: start the CI runner VM on this Mac, then the runner in it
+# (INFRA-534). Safe to run again: a part that already runs is left alone.
+#
+# The VM is a Lima instance. The private infrastructure repository builds it
+# and sets it up (`make mac-ci` there). This command only starts things.
+# Nothing starts the runner at login: it runs after ci-on, until ci-off.
+set -eu
+
+VM=${CI_VM:-ci}
+guest() { limactl shell --workdir / "$VM" "$@"; }
+
+command -v limactl >/dev/null 2>&1 || { echo "ci-on: limactl is not on PATH. Run darwin-rebuild first." >&2; exit 1; }
+
+if ! limactl list --quiet | grep -qx "$VM"; then
+  echo "ci-on: there is no Lima instance \"$VM\". Build it first: run \`make mac-ci\` in the infrastructure repository." >&2
+  exit 1
+fi
+
+status=$(limactl list --format '{{.Status}}' "$VM")
+if [ "$status" != Running ]; then
+  echo "ci-on: starting the VM ($status)"
+  limactl start --tty=false "$VM"
+fi
+
+if ! guest sudo test -f /etc/forgejo-runner/config.yml; then
+  echo "ci-on: the VM has no runner config. Run \`make mac-ci\` in the infrastructure repository." >&2
+  exit 1
+fi
+
+# The network rules of the VM first. The runner starts only when they are in
+# place.
+guest sudo systemctl start forgejo-ci-fence.service
+if ! guest sudo /usr/local/sbin/forgejo-ci-fence check; then
+  echo "ci-on: the network rules of the VM are not in place. The runner stays stopped. Run \`make mac-ci\` in the infrastructure repository." >&2
+  exit 1
+fi
+guest sudo systemctl start forgejo-runner.service
+echo "ci-on: the runner is $(guest sudo systemctl is-active forgejo-runner.service)"

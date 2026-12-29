@@ -325,6 +325,9 @@
           "lazygit"
           # JSON data utility
           "jq"
+          # Linux VMs on macOS. The CI runner VM is a Lima instance; bin/bin/ci-on,
+          # ci-off and ci-status start, stop and show it (INFRA-534).
+          "lima"
           # Mac App Store CLI, for masApps below. Declared so the uninstall
           # cleanup never removes it.
           "mas"
