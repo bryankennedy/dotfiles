@@ -97,6 +97,16 @@
         # in case it is connected again.
         { server = "claude.ai Cloudflare Developer Platform"; url = "https://bindings.mcp.cloudflare.com/*"; prefix = "mcp__claude_ai_Cloudflare_Developer_Platform"; }
       ];
+      # The one program that holds Full Disk Access for the bookmark sync
+      # (docs/decisions/DOT-63.md). It starts the node of the system profile
+      # with /etc/bookmark-sync/bookmark-sync, with a clean environment. The
+      # source names no Nix store path, so this derivation, and with it the
+      # path that holds the grant, changes only when the compiler changes.
+      bookmark-sync-launcher = pkgs.runCommandCC "bookmark-sync-launcher" { } ''
+        mkdir -p $out/bin
+        $CC -O2 -Wall -Wextra -Werror -o $out/bin/bookmark-sync-launcher ${./scripts/bookmark-sync-launcher.c}
+      '';
+
       claudeExtraDeny = [ "mcp__claude_ai_Claude_Docs__delete" ];
       claudeManagedSettings = (pkgs.formats.json { }).generate "claude-managed-settings.json" {
         deniedMcpServers = pkgs.lib.concatMap (c: [ { serverName = c.server; } { serverUrl = c.url; } ]) claudeDeniedConnectors;
@@ -143,6 +153,9 @@
         # tests/remote/install-node.test.js compare the two (INFRA-230).
         # Move both together.
         pkgs.nodejs_26
+        # In the system profile so the owner can find it for the Full Disk
+        # Access grant: /run/current-system/sw/bin/bookmark-sync-launcher.
+        bookmark-sync-launcher
         pkgs.google-clasp
         # OpenSSH with FIDO security key support, which Apple's build lacks
         # (docs/decisions/INFRA-321.md).
@@ -237,6 +250,29 @@
           StandardErrorPath = "${homeDir}/Library/Logs/rex-server-stderr.log";
           RunAtLoad = true;
           KeepAlive.SuccessfulExit = false;
+        };
+      };
+
+      # Copies the Chrome bookmarks into Safari, and iCloud carries them to the
+      # iPhone (docs/decisions/DOT-63.md). launchd runs the sync when Chrome
+      # saves its bookmarks, and each 30 minutes, which finds a bookmark that
+      # was made in Safari. launchd starts bookmark-sync-launcher, so the
+      # launcher is the program that needs Full Disk Access to read the Safari
+      # folder. The launcher runs the copy of the script below, which root
+      # owns, with --scheduled: each run is a no-op until the owner ran the
+      # first sync by hand. A change to the script reaches the schedule at the
+      # next darwin-rebuild switch. The stowed ~/bin/bookmark-sync is for a
+      # run by hand.
+      environment.etc."bookmark-sync/bookmark-sync".source = ../bin/bin/bookmark-sync;
+      launchd.user.agents.bookmark-sync = {
+        serviceConfig = {
+          Label = "com.bryan.bookmark-sync";
+          ProgramArguments = [ "${bookmark-sync-launcher}/bin/bookmark-sync-launcher" ];
+          WatchPaths = [ "${homeDir}/Library/Application Support/Google/Chrome/Default/Bookmarks" ];
+          StartInterval = 1800;
+          ProcessType = "Background";
+          StandardOutPath = "${homeDir}/Library/Logs/bookmark-sync-stdout.log";
+          StandardErrorPath = "${homeDir}/Library/Logs/bookmark-sync-stderr.log";
         };
       };
 

@@ -1,0 +1,865 @@
+#!/usr/bin/env node
+// bookmark-sync — copy the Chrome bookmarks into Safari, one way (DOT-63,
+// docs/decisions/DOT-63.md). Chrome is the source of truth. iCloud then
+// carries the Safari bookmarks to the iPhone.
+//
+//   bookmark-sync [--dry-run] [--force] [--no-launch]   sync once
+//   bookmark-sync conflicts [--open]                    list the conflicts
+//   bookmark-sync --scheduled                           the launchd agent's call
+//
+// The Chrome bookmarks bar goes to the Safari Favorites. "Other Bookmarks"
+// goes to the top level of the Safari bookmarks. "Mobile Bookmarks" goes to a
+// folder of that name.
+//
+// A bookmark that is in Safari and not in Chrome is a conflict. The script
+// never changes it and never deletes it. It lists each conflict in
+// conflicts.html and shows a notification for each new one. When the same
+// address gets a bookmark in Chrome, the conflict is resolved, and the script
+// removes the Safari copy that is out of place.
+//
+// The script edits ~/Library/Safari/Bookmarks.plist, so the program that runs
+// it needs Full Disk Access. That file has no documented format. The decision
+// record holds what the script relies on, and how each part was checked.
+//
+// The script writes only while Safari does not run. Safari drops the iCloud
+// sync data of a file that changes while it runs. After a write, the script
+// opens Safari hidden, waits until the changes are in iCloud, and quits it.
+//
+// Environment, for tests and for a second Chrome profile:
+//   BOOKMARK_SYNC_CHROME      the Chrome Bookmarks file
+//   BOOKMARK_SYNC_SAFARI_DIR  the folder that holds Bookmarks.plist
+//   BOOKMARK_SYNC_STATE_DIR   the state, the backups and the conflict list
+//   BOOKMARK_SYNC_NO_LAUNCH=1 never open Safari
+//   BOOKMARK_SYNC_NO_NOTIFY=1 never show a notification
+import { spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+  renameSync, rmSync, statSync, writeFileSync, writeSync,
+} from "node:fs";
+import { homedir, hostname, userInfo } from "node:os";
+import { join } from "node:path";
+
+// --- Binary property list ----------------------------------------------------
+//
+// Safari keeps its bookmarks in a binary property list. This reader and writer
+// keep every value as it is: a real stays a real of the same size, a date
+// keeps its fraction of a second, and data stays byte for byte.
+
+export class Real {
+  constructor(value, size = 8) { this.value = value; this.size = size; }
+}
+/** Seconds since 2001-01-01T00:00:00Z, as the file stores a date. */
+export class PlistDate {
+  constructor(seconds) { this.seconds = seconds; }
+  static now(ms = Date.now()) { return new PlistDate(ms / 1000 - 978307200); }
+}
+export class Uid {
+  constructor(bytes) { this.bytes = bytes; }
+}
+
+const MAX_DEPTH = 512;
+
+export function parseBplist(buf) {
+  if (buf.length < 40 || buf.toString("latin1", 0, 8) !== "bplist00") throw new Error("not a binary property list");
+  const t = buf.length - 32;
+  const offSize = buf[t + 6];
+  const refSize = buf[t + 7];
+  const num = Number(buf.readBigUInt64BE(t + 8));
+  const top = Number(buf.readBigUInt64BE(t + 16));
+  const table = Number(buf.readBigUInt64BE(t + 24));
+  const uint = (pos, size) => (size <= 6 ? buf.readUIntBE(pos, size) : Number(buf.readBigUInt64BE(pos)));
+  if (![1, 2, 4, 8].includes(offSize) || ![1, 2, 4, 8].includes(refSize) || table + num * offSize > t) {
+    throw new Error("the property list trailer is not valid");
+  }
+  const scalars = new Map();
+
+  function object(i, depth) {
+    if (i >= num) throw new Error("the property list names an object that it does not hold");
+    if (depth > MAX_DEPTH) throw new Error("the property list is nested too deep");
+    if (scalars.has(i)) return scalars.get(i);
+    const pos = uint(table + i * offSize, offSize);
+    const marker = buf[pos];
+    const type = marker >> 4;
+    const info = marker & 15;
+    // A count of 15 means that an integer object follows with the real count.
+    const counted = () => {
+      if (info !== 15) return [info, pos + 1];
+      const size = 1 << (buf[pos + 1] & 15);
+      return [uint(pos + 2, size), pos + 2 + size];
+    };
+    const keep = (v) => { scalars.set(i, v); return v; };
+    switch (type) {
+      case 0:
+        if (marker === 0x08) return false;
+        if (marker === 0x09) return true;
+        if (marker === 0x00) return null;
+        break;
+      case 1: {
+        const size = 1 << info;
+        if (size <= 4) return buf.readUIntBE(pos + 1, size);
+        if (size === 8) {
+          const v = buf.readBigInt64BE(pos + 1);
+          return Number.isSafeInteger(Number(v)) ? Number(v) : keep(v);
+        }
+        break;
+      }
+      case 2:
+        if (info === 2) return keep(new Real(buf.readFloatBE(pos + 1), 4));
+        if (info === 3) return keep(new Real(buf.readDoubleBE(pos + 1), 8));
+        break;
+      case 3:
+        if (marker === 0x33) return keep(new PlistDate(buf.readDoubleBE(pos + 1)));
+        break;
+      case 4: {
+        const [n, at] = counted();
+        return keep(Buffer.from(buf.subarray(at, at + n)));
+      }
+      case 5: {
+        const [n, at] = counted();
+        return keep(buf.toString("latin1", at, at + n));
+      }
+      case 6: {
+        const [n, at] = counted();
+        return keep(Buffer.from(buf.subarray(at, at + n * 2)).swap16().toString("utf16le"));
+      }
+      case 8:
+        return keep(new Uid(Buffer.from(buf.subarray(pos + 1, pos + 2 + info))));
+      case 10: {
+        const [n, at] = counted();
+        const out = new Array(n);
+        for (let k = 0; k < n; k++) out[k] = object(uint(at + k * refSize, refSize), depth + 1);
+        return out;
+      }
+      case 13: {
+        const [n, at] = counted();
+        const out = {};
+        for (let k = 0; k < n; k++) {
+          const key = object(uint(at + k * refSize, refSize), depth + 1);
+          if (typeof key !== "string") throw new Error("a dictionary key is not a string");
+          out[key] = object(uint(at + (n + k) * refSize, refSize), depth + 1);
+        }
+        return out;
+      }
+    }
+    throw new Error(`the property list has an object type that this script does not know: 0x${marker.toString(16)}`);
+  }
+  return object(top, 0);
+}
+
+const isDict = (v) =>
+  v !== null && typeof v === "object" && !Array.isArray(v) && !Buffer.isBuffer(v) &&
+  !(v instanceof Real) && !(v instanceof PlistDate) && !(v instanceof Uid);
+
+function intBytes(n) {
+  if (typeof n === "bigint" || n < 0 || n > 0xffffffff) {
+    const b = Buffer.alloc(9);
+    b[0] = 0x13;
+    b.writeBigInt64BE(BigInt(n), 1);
+    return b;
+  }
+  const size = n < 0x100 ? 1 : n < 0x10000 ? 2 : 4;
+  const b = Buffer.alloc(1 + size);
+  b[0] = 0x10 | Math.log2(size);
+  b.writeUIntBE(n, 1, size);
+  return b;
+}
+
+const head = (type, count) =>
+  count < 15 ? Buffer.from([(type << 4) | count]) : Buffer.concat([Buffer.from([(type << 4) | 15]), intBytes(count)]);
+
+function scalarBytes(v) {
+  if (v === null) return Buffer.from([0x00]);
+  if (v === false) return Buffer.from([0x08]);
+  if (v === true) return Buffer.from([0x09]);
+  if (typeof v === "number") {
+    if (!Number.isSafeInteger(v)) throw new Error("a number that is not an integer must be a Real");
+    return intBytes(v);
+  }
+  if (typeof v === "bigint") return intBytes(v);
+  if (typeof v === "string") {
+    // eslint-disable-next-line no-control-regex
+    if (/^[\x00-\x7f]*$/.test(v)) return Buffer.concat([head(5, v.length), Buffer.from(v, "latin1")]);
+    return Buffer.concat([head(6, v.length), Buffer.from(v, "utf16le").swap16()]);
+  }
+  if (v instanceof Real) {
+    const b = Buffer.alloc(1 + v.size);
+    if (v.size === 4) { b[0] = 0x22; b.writeFloatBE(v.value, 1); } else { b[0] = 0x23; b.writeDoubleBE(v.value, 1); }
+    return b;
+  }
+  if (v instanceof PlistDate) {
+    const b = Buffer.alloc(9);
+    b[0] = 0x33;
+    b.writeDoubleBE(v.seconds, 1);
+    return b;
+  }
+  if (v instanceof Uid) return Buffer.concat([Buffer.from([0x80 | (v.bytes.length - 1)]), v.bytes]);
+  if (Buffer.isBuffer(v)) return Buffer.concat([head(4, v.length), v]);
+  throw new Error(`a value of type ${typeof v} cannot go in a property list`);
+}
+
+export function serializeBplist(root) {
+  const objects = []; // a Buffer for a scalar, or { type, refs } for a container
+  const seen = new Map();
+  function add(v, depth) {
+    if (depth > MAX_DEPTH) throw new Error("the property list is nested too deep");
+    if (Array.isArray(v) || isDict(v)) {
+      const entry = { type: Array.isArray(v) ? 10 : 13, refs: [] };
+      const id = objects.push(entry) - 1;
+      if (Array.isArray(v)) {
+        entry.count = v.length;
+        for (const item of v) entry.refs.push(add(item, depth + 1));
+      } else {
+        const keys = Object.keys(v);
+        entry.count = keys.length;
+        const keyRefs = keys.map((k) => add(k, depth + 1));
+        entry.refs = [...keyRefs, ...keys.map((k) => add(v[k], depth + 1))];
+      }
+      return id;
+    }
+    // The same string or number is stored once. Data is not compared.
+    const key = typeof v === "string" ? `s${v}` : typeof v === "number" || typeof v === "bigint" ? `i${v}` : null;
+    if (key !== null && seen.has(key)) return seen.get(key);
+    const id = objects.push(scalarBytes(v)) - 1;
+    if (key !== null) seen.set(key, id);
+    return id;
+  }
+  add(root, 0);
+
+  const sizeFor = (n) => (n < 0x100 ? 1 : n < 0x10000 ? 2 : n < 0x100000000 ? 4 : 8);
+  const refSize = sizeFor(objects.length);
+  const parts = [Buffer.from("bplist00", "latin1")];
+  const offsets = [];
+  let at = 8;
+  for (const o of objects) {
+    let bytes = o;
+    if (!Buffer.isBuffer(o)) {
+      const refs = Buffer.alloc(o.refs.length * refSize);
+      o.refs.forEach((r, k) => refs.writeUIntBE(r, k * refSize, refSize));
+      bytes = Buffer.concat([head(o.type, o.count), refs]);
+    }
+    offsets.push(at);
+    parts.push(bytes);
+    at += bytes.length;
+  }
+  const offSize = sizeFor(at);
+  const table = Buffer.alloc(offsets.length * offSize);
+  offsets.forEach((o, k) => (offSize === 8 ? table.writeBigUInt64BE(BigInt(o), k * 8) : table.writeUIntBE(o, k * offSize, offSize)));
+  const trailer = Buffer.alloc(32);
+  trailer[6] = offSize;
+  trailer[7] = refSize;
+  trailer.writeBigUInt64BE(BigInt(objects.length), 8);
+  trailer.writeBigUInt64BE(0n, 16);
+  trailer.writeBigUInt64BE(BigInt(at), 24);
+  return Buffer.concat([...parts, table, trailer]);
+}
+
+// --- Chrome ------------------------------------------------------------------
+
+export const MOBILE_TITLE = "Mobile Bookmarks";
+
+// Chrome pages have no meaning in Safari.
+const SKIP_URL = /^(chrome|chrome-extension|chrome-search|chrome-untrusted|devtools|about|edge|brave):/i;
+
+/** The three Chrome roots as { guid, title, url } leaves and { guid, title, children } folders. */
+export function readChrome(json) {
+  const roots = json?.roots;
+  if (!roots?.bookmark_bar || !roots?.other) throw new Error("the Chrome bookmarks file has no bookmark_bar or other root");
+  let skipped = 0;
+  const convert = (n) => {
+    const guid = String(n.guid ?? n.id ?? "");
+    if (!guid) throw new Error("a Chrome bookmark has no guid");
+    const title = String(n.name ?? "");
+    if (n.type === "folder" || Array.isArray(n.children)) {
+      return { guid, title, children: (n.children ?? []).map(convert).filter(Boolean) };
+    }
+    if (typeof n.url !== "string" || SKIP_URL.test(n.url)) { skipped++; return null; }
+    return { guid, title, url: n.url };
+  };
+  const list = (root) => (root?.children ?? []).map(convert).filter(Boolean);
+  const mobile = list(roots.synced);
+  const out = {
+    bar: list(roots.bookmark_bar),
+    other: list(roots.other),
+    mobile: mobile.length ? [{ guid: String(roots.synced.guid ?? "synced"), title: MOBILE_TITLE, children: mobile }] : [],
+  };
+  let leaves = 0;
+  const count = (nodes) => { for (const n of nodes) n.children ? count(n.children) : leaves++; };
+  count(out.bar); count(out.other); count(out.mobile);
+  return { ...out, leaves, skipped };
+}
+
+// --- Safari ------------------------------------------------------------------
+
+const LIST = "WebBookmarkTypeList";
+const LEAF = "WebBookmarkTypeLeaf";
+const BAR = "BookmarksBar";
+const READING_LIST = "com.apple.ReadingList";
+const SPECIAL = new Set([BAR, "BookmarksMenu", READING_LIST]);
+
+const isFolder = (n) => n?.WebBookmarkType === LIST;
+const isLeaf = (n) => n?.WebBookmarkType === LEAF;
+const titleOf = (n) => (isFolder(n) ? n.Title : n.URIDictionary?.title) ?? "";
+const norm = (s) => String(s ?? "").normalize("NFC").trim();
+/** Two addresses that differ only by a last "/" are the same bookmark. */
+export const urlKey = (u) => String(u ?? "").replace(/\/$/, "");
+
+const matches = (node, want) =>
+  want.children
+    ? isFolder(node) && norm(node.Title) === norm(want.title)
+    : isLeaf(node) && node.URLString === want.url && norm(titleOf(node)) === norm(want.title);
+
+const sigOf = (parentKey, want) =>
+  createHash("sha256").update(JSON.stringify([parentKey, norm(want.title), want.url ?? null])).digest("hex").slice(0, 16);
+
+/** A change entry in the form that Safari writes for its iCloud sync agent. */
+function changeEntry(type, node, token) {
+  const entry = { Token: token, Type: type, BookmarkType: isFolder(node) ? "Folder" : "Leaf", BookmarkUUID: node.WebBookmarkUUID };
+  if (type === "Delete") {
+    entry.BookmarkServerID = node.Sync.ServerID;
+    if (node.Sync.Data !== undefined) entry.DeletedBookmarkSyncData = node.Sync.Data;
+  }
+  return entry;
+}
+
+/**
+ * Make the Safari tree hold the Chrome tree. Changes `root` in place.
+ *
+ * `state.managed` maps the UUID of each Safari item that this script owns to
+ * { guid, sig, tries }. Only an owned item, or a Safari bookmark whose address
+ * is now in Chrome, is ever removed.
+ */
+export function reconcile(root, chrome, state = {}, { uuid = () => randomUUID().toUpperCase() } = {}) {
+  const top = root.Children ?? (root.Children = []);
+  // The History proxy and the three folders that Safari itself owns.
+  const special = new Set(top.filter((c) => c.WebBookmarkType === "WebBookmarkTypeProxy" || (isFolder(c) && SPECIAL.has(c.Title))));
+  const bar = top.find((c) => isFolder(c) && c.Title === BAR);
+  if (!bar) throw new Error("the Safari bookmarks have no Favorites folder");
+  const icloud = root.Sync?.CloudKitMigrationState !== undefined;
+  const old = state.managed ?? {};
+
+  const index = new Map(); // UUID -> { node, parent }
+  (function walk(parent) {
+    for (const c of parent.Children ?? []) {
+      if (c.WebBookmarkUUID) index.set(c.WebBookmarkUUID, { node: c, parent });
+      if (isFolder(c) && c.Title !== READING_LIST) walk(c);
+    }
+  })(root);
+
+  const chromeGuids = new Set();
+  const chromeUrls = new Set();
+  (function walk(nodes) {
+    for (const n of nodes) {
+      chromeGuids.add(n.guid);
+      if (n.children) walk(n.children); else chromeUrls.add(urlKey(n.url));
+    }
+  })([...chrome.bar, ...chrome.other, ...chrome.mobile]);
+
+  const byGuid = new Map();
+  for (const [id, m] of Object.entries(old)) if (index.has(id)) byGuid.set(m.guid, id);
+
+  const claimed = new Set();
+  const managed = {};
+  const adds = [];
+  const stats = { added: 0, removed: 0, resolved: 0, adopted: 0, kept: 0 };
+
+  function place(want, parent) {
+    const sig = sigOf(parent.WebBookmarkUUID ?? parent.Title ?? "", want);
+    const prevId = byGuid.get(want.guid);
+    const prev = prevId && index.get(prevId);
+    const before = prevId ? old[prevId] : null;
+    let node;
+    let tries = 0;
+    if (prev && prev.parent === parent && matches(prev.node, want)) {
+      node = prev.node;
+      stats.kept++;
+    } else if (prev && prev.parent === parent && isFolder(prev.node) === Boolean(want.children) && before.sig === sig && before.tries >= 1) {
+      // Chrome did not change, and one rewrite did not make Safari agree:
+      // Safari stores this item in a form of its own. Do not write it again.
+      node = prev.node;
+      tries = before.tries;
+      stats.kept++;
+    } else {
+      if (prev && before.sig === sig) tries = before.tries + 1;
+      const taken = (c) => {
+        const m = old[c.WebBookmarkUUID];
+        return claimed.has(c.WebBookmarkUUID) || (m && m.guid !== want.guid && chromeGuids.has(m.guid));
+      };
+      node = (parent.Children ?? []).find((c) => !special.has(c) && c.WebBookmarkUUID && !taken(c) && matches(c, want));
+      if (node) {
+        stats.adopted++;
+      } else {
+        node = want.children
+          ? { Children: [], Title: want.title, WebBookmarkType: LIST, WebBookmarkUUID: uuid() }
+          : { URIDictionary: { title: want.title }, URLString: want.url, WebBookmarkType: LEAF, WebBookmarkUUID: uuid() };
+        (parent.Children ?? (parent.Children = [])).push(node);
+        adds.push(node);
+        stats.added++;
+      }
+    }
+    claimed.add(node.WebBookmarkUUID);
+    managed[node.WebBookmarkUUID] = { guid: want.guid, sig, tries };
+    if (want.children) for (const child of want.children) place(child, node);
+  }
+  for (const want of chrome.bar) place(want, bar);
+  for (const want of [...chrome.other, ...chrome.mobile]) place(want, root);
+
+  // Remove what this script owned and Chrome no longer has in that place, and
+  // each other Safari bookmark whose address is now in Chrome. A folder goes
+  // only when it is empty: one that still holds a conflict stays.
+  const dels = [];
+  const dropped = new Set();
+  const remove = (node) => {
+    if (node.Sync?.ServerID) dels.push(node); else dropped.add(node.WebBookmarkUUID);
+  };
+  (function prune(parent) {
+    if (!Array.isArray(parent.Children)) return;
+    parent.Children = parent.Children.filter((c) => {
+      const id = c.WebBookmarkUUID;
+      if (special.has(c)) {
+        if (isFolder(c) && c.Title !== READING_LIST) prune(c);
+        return true;
+      }
+      if (claimed.has(id) && !isFolder(c)) return true;
+      const owned = id in old;
+      if (isFolder(c)) {
+        const had = (c.Children ?? []).length;
+        prune(c);
+        if (claimed.has(id) || (c.Children ?? []).length > 0) return true;
+        if (!owned && had === 0) return true; // an empty folder that the owner made in Safari
+        if (owned) stats.removed++;
+        remove(c);
+        return false;
+      }
+      if (!isLeaf(c)) return true;
+      if (owned) stats.removed++;
+      else if (chromeUrls.has(urlKey(c.URLString))) stats.resolved++;
+      else return true;
+      remove(c);
+      return false;
+    });
+  })(root);
+
+  // A conflict is each bookmark that is left and that this script does not own.
+  const conflicts = [];
+  (function walk(parent, path) {
+    for (const c of parent.Children ?? []) {
+      if (isFolder(c)) {
+        if (c.Title !== READING_LIST) walk(c, [...path, c === bar ? "Favorites" : titleOf(c)]);
+      } else if (isLeaf(c) && !claimed.has(c.WebBookmarkUUID)) {
+        conflicts.push({ uuid: c.WebBookmarkUUID, title: titleOf(c), url: c.URLString ?? "", path });
+      }
+    }
+  })(root, []);
+
+  const mutated = adds.length + dels.length + dropped.size > 0;
+  if (icloud && mutated) {
+    const pending = (root.Sync.Changes ?? []).filter((e) => !dropped.has(e.BookmarkUUID));
+    const entries = [
+      ...pending,
+      ...dels.map((n) => changeEntry("Delete", n, uuid())),
+      ...adds.filter((n) => !dropped.has(n.WebBookmarkUUID)).map((n) => changeEntry("Add", n, uuid())),
+    ];
+    if (entries.length) root.Sync.Changes = entries; else delete root.Sync.Changes;
+  }
+  return { mutated, icloud, stats, conflicts, managed, addedIds: adds.map((n) => n.WebBookmarkUUID) };
+}
+
+export const pendingChanges = (root) => (root.Sync?.Changes ?? []).length;
+
+/**
+ * True when the file holds the iCloud sync data in the form this script
+ * knows: migration state 3 and the server data. Safari drops that data when
+ * something replaces the file while Safari runs, and the sync agent then
+ * resets all its sync data. A file in another form gets no write.
+ */
+export const syncDataReady = (root) => root.Sync?.CloudKitMigrationState === 3 && Buffer.isBuffer(root.Sync.ServerData);
+
+/** The UUIDs from `ids` that are in the tree and have no iCloud record. */
+export function withoutServerId(root, ids) {
+  const want = new Set(ids);
+  const out = [];
+  (function walk(parent) {
+    for (const c of parent.Children ?? []) {
+      if (want.has(c.WebBookmarkUUID) && !c.Sync?.ServerID) out.push(c.WebBookmarkUUID);
+      walk(c);
+    }
+  })(root);
+  return out;
+}
+
+// --- Files -------------------------------------------------------------------
+
+const paths = (env = process.env) => {
+  const home = env.HOME || homedir();
+  const safariDir = env.BOOKMARK_SYNC_SAFARI_DIR || join(home, "Library/Safari");
+  const stateDir = env.BOOKMARK_SYNC_STATE_DIR || join(home, "Library/Application Support/bookmark-sync");
+  return {
+    chrome: env.BOOKMARK_SYNC_CHROME || join(home, "Library/Application Support/Google/Chrome/Default/Bookmarks"),
+    safariDir,
+    plist: join(safariDir, "Bookmarks.plist"),
+    lock: join(safariDir, "lock"),
+    stateDir,
+    state: join(stateDir, "state.json"),
+    backups: join(stateDir, "backups"),
+    conflicts: join(stateDir, "conflicts.html"),
+  };
+};
+
+const KEEP_BACKUPS = 20;
+const STALE_LOCK_MS = 60000;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const onMac = process.platform === "darwin";
+const run = (cmd, args) => spawnSync(cmd, args, { encoding: "utf8", timeout: 30000 });
+
+function lockDetails() {
+  let host = hostname();
+  let user = userInfo().username;
+  if (onMac) {
+    // Safari names the Mac by its hardware UUID and the user by the full name.
+    const m = /"IOPlatformUUID" = "([^"]+)"/.exec(run("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]).stdout ?? "");
+    if (m) host = m[1];
+    const full = (run("/usr/bin/id", ["-F"]).stdout ?? "").trim();
+    if (full) user = full;
+  }
+  return { LockFileDate: PlistDate.now(), LockFileHostname: host, LockFileProcessID: process.pid, LockFileProcessName: "bookmark-sync", LockFileUsername: user };
+}
+
+/**
+ * Take the lock that Safari and its sync agent take around a write: a folder
+ * named `lock` next to the file, with details.plist that names the holder.
+ * Returns a release function, or null when another program holds the lock.
+ */
+export function takeLock(dir, details = lockDetails(), { waitMs = 5000 } = {}) {
+  const end = Date.now() + waitMs;
+  for (;;) {
+    let made = true;
+    try {
+      mkdirSync(dir);
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      made = false;
+    }
+    if (made) {
+      const release = () => rmSync(dir, { recursive: true, force: true });
+      try { writeFileSync(join(dir, "details.plist"), serializeBplist(details)); } catch (e) { release(); throw e; }
+      return release;
+    }
+    // A lock whose holder no longer runs on this Mac is left over.
+    try {
+      const held = parseBplist(readFileSync(join(dir, "details.plist")));
+      if (held.LockFileHostname === details.LockFileHostname && Number.isInteger(held.LockFileProcessID)) {
+        try { process.kill(held.LockFileProcessID, 0); } catch (e) {
+          if (e.code === "ESRCH") { rmSync(dir, { recursive: true, force: true }); continue; }
+        }
+      }
+    } catch {
+      // The holder writes or removes the lock at this moment. A lock that
+      // stays without readable details is left over from a program that stopped.
+      try {
+        if (Date.now() - statSync(dir).mtimeMs > STALE_LOCK_MS) { rmSync(dir, { recursive: true, force: true }); continue; }
+      } catch { continue; }
+    }
+    if (Date.now() >= end) return null;
+    sleep(100);
+  }
+}
+
+/**
+ * Replace Bookmarks.plist with `data`, only while the file still holds
+ * `original` and `blocked` is false. Returns "written", or the reason for no
+ * write: "locked", "blocked" or "changed".
+ */
+export function replacePlist(p, original, data, blocked = () => false) {
+  // Read the output back before it goes near the file.
+  if (!serializeBplist(parseBplist(data)).equals(data)) throw new Error("the new bookmarks file does not read back the same");
+  const tmp = `${p.plist}.bookmark-sync.${process.pid}.tmp`;
+  const fd = openSync(tmp, "w", 0o644);
+  try { writeSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
+  let release = null;
+  try {
+    if (onMac && run("/usr/bin/plutil", ["-lint", tmp]).status !== 0) throw new Error("plutil does not accept the new bookmarks file");
+    release = takeLock(p.lock);
+    if (!release) return "locked";
+    if (blocked()) return "blocked";
+    if (!readFileSync(p.plist).equals(original)) return "changed";
+    ownDir(p.stateDir);
+    ownDir(p.backups);
+    copyFileSync(p.plist, join(p.backups, `Bookmarks-${new Date().toISOString().replace(/[:.]/g, "-")}.plist`), constants.COPYFILE_EXCL);
+    for (const stale of readdirSync(p.backups).filter((f) => /^Bookmarks-\d{4}-.*\.plist$/.test(f)).sort().slice(0, -KEEP_BACKUPS)) {
+      rmSync(join(p.backups, stale), { force: true });
+    }
+    // Safari does not take the lock when it starts, so look one more time.
+    if (blocked()) return "blocked";
+    renameSync(tmp, p.plist);
+    return "written";
+  } finally {
+    release?.();
+    rmSync(tmp, { force: true });
+  }
+}
+
+// A scheduled run has Full Disk Access, and the state folder is one that any
+// program of the user can change. So the script never writes through a link
+// there: a link could point the write at a file that the caller cannot reach.
+
+/** Make `dir` if needed, and refuse one that is a link or that another user owns. */
+export function ownDir(dir) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = lstatSync(dir);
+  if (!st.isDirectory() || (process.getuid && st.uid !== process.getuid())) {
+    throw new Error(`${dir} is a link, or it is not a folder of this user. The script does not write there.`);
+  }
+}
+
+/** Write `path` as a new file that takes the place of the old one. A link at `path` is replaced, not followed. */
+export function writeNew(path, data) {
+  const tmp = `${path}.${process.pid}.tmp`;
+  rmSync(tmp, { force: true });
+  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try { writeSync(fd, data); } finally { closeSync(fd); }
+  renameSync(tmp, path);
+}
+
+function loadState(p) {
+  try {
+    const s = JSON.parse(readFileSync(p.state, "utf8"));
+    return s && typeof s === "object" && s.managed && typeof s.managed === "object" ? s : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveState(p, state) {
+  ownDir(p.stateDir);
+  writeNew(p.state, JSON.stringify(state));
+}
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+export function conflictsHtml(conflicts, when = new Date()) {
+  const groups = new Map();
+  for (const c of conflicts) {
+    const k = c.path.join(" / ") || "Bookmarks";
+    groups.set(k, [...(groups.get(k) ?? []), c]);
+  }
+  const body = [...groups].map(([k, items]) =>
+    `<h2>${esc(k)}</h2>\n<ul>\n${items.map((c) => `<li>${/^https?:/i.test(c.url) ? `<a href="${esc(c.url)}">${esc(c.title || c.url)}</a>` : `${esc(c.title)} <code>${esc(c.url)}</code>`}</li>`).join("\n")}\n</ul>`).join("\n");
+  return `<!doctype html>
+<meta charset="utf-8">
+<title>Safari bookmarks that are not in Chrome</title>
+<h1>${conflicts.length} Safari bookmarks are not in Chrome</h1>
+<p>Chrome is the source of truth. To keep a bookmark, add it in Chrome. Then the sync removes this Safari copy and puts the bookmark where Chrome has it. To drop a bookmark, delete it in Safari. Each heading is the Safari folder. Written ${esc(when.toISOString())}.</p>
+${body}
+`;
+}
+
+function notify(message, env = process.env) {
+  if (!onMac || env.BOOKMARK_SYNC_NO_NOTIFY) return;
+  run("/usr/bin/osascript", ["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"bookmark-sync\"", "-e", "end run", message]);
+}
+
+// --- Upload ------------------------------------------------------------------
+
+/**
+ * pgrep exits 1 when no process matches. Each other result, such as an error
+ * or a timeout, counts as "Safari runs", so the script then writes nothing.
+ */
+export const safariRuns = (pgrep = () => run("/usr/bin/pgrep", ["-x", "Safari"])) => onMac && pgrep().status !== 1;
+
+/** True when `lsappinfo info -app Safari` shows a Safari that is hidden. */
+export const ownHiddenSafari = (info) => /^"Safari" ASN:\S+ \(hidden\)/.test(info);
+
+/**
+ * The sync agent sends the change entries to iCloud when Safari starts. So
+ * open Safari hidden, wait for the entries to go, and quit it. Returns the
+ * UUIDs from `addedIds` that got no iCloud record, or null when the entries
+ * did not go in time.
+ */
+function upload(p, addedIds, log, { waitMs = 120000 } = {}) {
+  if (run("/usr/bin/open", ["-g", "-j", "-a", "Safari"]).status !== 0) {
+    log("could not open Safari; the changes go to iCloud the next time Safari starts");
+    return null;
+  }
+  const end = Date.now() + waitMs;
+  let root = null;
+  while (Date.now() < end) {
+    sleep(3000);
+    try { root = parseBplist(readFileSync(p.plist)); } catch { continue; }
+    if (pendingChanges(root) === 0) break;
+  }
+  const sent = root !== null && pendingChanges(root) === 0;
+  if (!sent) log("some changes still wait for iCloud; the next run tries again");
+  sleep(5000);
+  // Quit Safari only while it is still hidden: the owner did not start to use it.
+  const info = run("/usr/bin/lsappinfo", ["info", "-app", "Safari"]).stdout ?? "";
+  if (!ownHiddenSafari(info)) log("Safari is in use, so it stays open");
+  else if (run("/usr/bin/osascript", ["-e", 'tell application id "com.apple.Safari" to quit']).status !== 0) {
+    log("could not quit Safari (allow this program to control Safari in Privacy & Security > Automation); Safari stays open");
+  }
+  return sent ? withoutServerId(root, addedIds) : null;
+}
+
+// --- Commands ----------------------------------------------------------------
+
+const USAGE = `usage: bookmark-sync [--dry-run] [--force] [--no-launch] [--scheduled]
+       bookmark-sync conflicts [--open]
+
+Copies the Chrome bookmarks into Safari. Chrome is the source of truth.
+  --dry-run    show what a sync would do, and change nothing
+  --force      sync also when Chrome lost a large part of its bookmarks
+  --no-launch  do not open Safari to send the changes to iCloud
+  --scheduled  do nothing before the first sync that the owner runs by hand
+  conflicts    list the Safari bookmarks that are not in Chrome
+  --open       open that list in Chrome
+`;
+
+const SHRINK_FLOOR = 20;
+const SHRINK_RATIO = 0.7;
+const LAUNCH_GAP_MS = 6 * 3600 * 1000;
+
+function loadAll(p, env = process.env) {
+  let original;
+  try {
+    original = readFileSync(p.plist);
+  } catch (e) {
+    if (e.code === "EPERM" || e.code === "EACCES") {
+      // A scheduled run gets its access from the launcher, which names itself here.
+      throw new Error(`cannot read ${p.plist}. Give Full Disk Access to ${env.BOOKMARK_SYNC_GRANT_TO || process.execPath} in System Settings > Privacy & Security.`);
+    }
+    throw e;
+  }
+  const chrome = readChrome(JSON.parse(readFileSync(p.chrome, "utf8")));
+  return { original, root: parseBplist(original), chrome };
+}
+
+export function sync({ dryRun = false, force = false, launch = true, scheduled = false, env = process.env, log = console.log, safariOpen = safariRuns } = {}) {
+  const p = paths(env);
+  // The first sync changes many bookmarks, so the owner starts it.
+  if (scheduled && !existsSync(p.state)) {
+    log('bookmark-sync: no sync ran by hand yet, so the scheduled sync does nothing. Run "bookmark-sync --dry-run", then "bookmark-sync".');
+    return 0;
+  }
+  const state = loadState(p);
+  const { original, root, chrome } = loadAll(p, env);
+
+  // A Chrome profile that was reset or signed out must not empty Safari.
+  if (!force && (chrome.leaves === 0 || (state.chromeLeaves >= SHRINK_FLOOR && chrome.leaves < state.chromeLeaves * SHRINK_RATIO))) {
+    const msg = `Chrome has ${chrome.leaves} bookmarks, down from ${state.chromeLeaves ?? "an unknown number"}. Nothing changed. Run "bookmark-sync --force" if that is correct.`;
+    if (!dryRun && state.shrinkSeen !== chrome.leaves) {
+      notify(msg, env);
+      saveState(p, { ...state, managed: state.managed ?? {}, shrinkSeen: chrome.leaves });
+    }
+    throw new Error(msg);
+  }
+
+  const result = reconcile(root, chrome, state);
+  const known = new Set(state.conflicts ?? []);
+  const fresh = result.conflicts.filter((c) => !known.has(c.uuid));
+  const s = result.stats;
+  const summary = `${s.added} added, ${s.removed} removed, ${s.resolved} resolved, ${result.conflicts.length} conflicts (${fresh.length} new)` +
+    (chrome.skipped ? `, ${chrome.skipped} Chrome pages skipped` : "");
+  if (dryRun) { log(`bookmark-sync: dry run: ${summary}`); return 0; }
+
+  // The conflicts and the Chrome count are recorded also when the file gets
+  // no write, so a Safari that stays open does not hide a new conflict.
+  const record = (managed) => {
+    const next = {
+      version: 1,
+      managed,
+      conflicts: result.conflicts.map((c) => c.uuid),
+      chromeLeaves: chrome.leaves,
+      lastLaunch: state.lastLaunch ?? 0,
+    };
+    ownDir(p.stateDir);
+    writeNew(p.conflicts, conflictsHtml(result.conflicts));
+    if (fresh.length) notify(`${fresh.length} Safari ${fresh.length === 1 ? "bookmark is" : "bookmarks are"} not in Chrome. Run "bookmark-sync conflicts".`, env);
+    return next;
+  };
+  const wait = (why) => {
+    saveState(p, record(state.managed ?? {}));
+    log(`bookmark-sync: ${why}, so the Safari bookmarks did not change; the next run tries again (${summary})`);
+    return 0;
+  };
+  if (result.mutated) {
+    // Safari drops the iCloud sync data of a file that changes while it runs.
+    if (safariOpen()) return wait("Safari is open");
+    if (result.icloud && !syncDataReady(root)) {
+      throw new Error("the Safari bookmarks file does not hold its iCloud sync data in the known form. Nothing changed. Open Safari, wait a minute, quit it, and run the sync again.");
+    }
+    const done = replacePlist(p, original, serializeBplist(root), safariOpen);
+    if (done === "blocked") return wait("Safari is open");
+    if (done === "locked") return wait("another program holds the lock on the Safari bookmarks");
+    if (done === "changed") return wait("Safari wrote its bookmarks at the same time");
+  }
+  const next = record(result.managed);
+
+  // Send to iCloud what this run wrote. Entries left from an earlier run get
+  // one more attempt, but not more often than each LAUNCH_GAP_MS.
+  const waiting = result.icloud && pendingChanges(root) > 0;
+  const due = result.mutated || Date.now() - next.lastLaunch > LAUNCH_GAP_MS;
+  if (waiting && launch && onMac && !env.BOOKMARK_SYNC_NO_LAUNCH && due && !safariOpen()) {
+    next.lastLaunch = Date.now();
+    saveState(p, next);
+    const missing = upload(p, result.addedIds, (m) => log(`bookmark-sync: ${m}`));
+    if (missing?.length) {
+      const msg = `iCloud did not take ${missing.length} of the new Safari bookmarks. See docs/decisions/DOT-63.md.`;
+      log(`bookmark-sync: ${msg}`);
+      notify(msg, env);
+    }
+  } else {
+    saveState(p, next);
+  }
+  log(`bookmark-sync: ${summary}`);
+  return 0;
+}
+
+export function conflicts({ open = false, env = process.env, log = console.log } = {}) {
+  const p = paths(env);
+  const { root, chrome } = loadAll(p, env);
+  const found = reconcile(root, chrome, loadState(p)).conflicts;
+  for (const c of found) log(`${c.path.join(" / ") || "Bookmarks"}\t${c.title}\t${c.url}`);
+  log(`${found.length} Safari bookmarks are not in Chrome`);
+  if (open) {
+    ownDir(p.stateDir);
+    writeNew(p.conflicts, conflictsHtml(found));
+    run("/usr/bin/open", ["-a", "Google Chrome", p.conflicts]);
+  }
+  return 0;
+}
+
+// launchd adds no time to a log line.
+const stamp = (m) => (process.stdout.isTTY ? m : `${new Date().toISOString()} ${m}`);
+
+export function main(argv, env = process.env) {
+  const flags = new Set(argv.filter((a) => a.startsWith("-")));
+  const words = argv.filter((a) => !a.startsWith("-"));
+  const known = new Set(["--dry-run", "--force", "--no-launch", "--scheduled", "--open", "-h", "--help"]);
+  if (flags.has("-h") || flags.has("--help")) { console.log(USAGE); return 0; }
+  if ([...flags].some((f) => !known.has(f)) || words.length > 1 || (words[0] && !["sync", "conflicts"].includes(words[0]))) {
+    console.error(USAGE);
+    return 2;
+  }
+  const lastError = join(paths(env).stateDir, "last-error");
+  try {
+    if (words[0] === "conflicts") return conflicts({ open: flags.has("--open"), env });
+    const code = sync({ dryRun: flags.has("--dry-run"), force: flags.has("--force"), launch: !flags.has("--no-launch"), scheduled: flags.has("--scheduled"), env, log: (m) => console.log(stamp(m)) });
+    rmSync(lastError, { force: true });
+    return code;
+  } catch (e) {
+    console.error(stamp(`bookmark-sync: ${e.message}`));
+    // Nobody reads the log of a launchd run, so a new error shows one time.
+    if (flags.has("--scheduled")) {
+      try {
+        if (!existsSync(lastError) || readFileSync(lastError, "utf8") !== e.message) {
+          ownDir(paths(env).stateDir);
+          writeNew(lastError, e.message);
+          notify(`The scheduled sync failed: ${e.message}`.slice(0, 240), env);
+        }
+      } catch { /* the error is in the log */ }
+    }
+    return 1;
+  }
+}
+
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));
