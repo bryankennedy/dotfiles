@@ -12,6 +12,6 @@
 
 **What changes in the baseline.** The DOT-45 paragraph of the auto-mode entry now counts only the worktree rule as the third control. The DOT-46 check now prints `auto`. The entry now expires if the check prints `bypassPermissions`, or if the worktree rule leaves `AGENTS.md`.
 
-**Limits.** An agent that ignores the worktree rule can edit a stowed file in `auto` mode, and the edit is live before a pull request exists. The assessment is in the private findings file (DOT-1).
+**Limits.** After this change, the worktree rule is the only part of the third control. The assessment is in the private findings file (DOT-1). DOT-60 later added a second part.
 
 **To go back.** Set `permissions.defaultMode` to `default` in the main checkout's `.claude/settings.local.json`, and revert this record's baseline change.

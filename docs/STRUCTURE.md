@@ -79,6 +79,7 @@ Stowing the packages together in one invocation lets Stow link into existing `~/
 - **`.forgejo/`**: The forge's view of this repo. `CODEOWNERS` puts every path behind the owner's approval. `workflows/argus-verdict.yml` has Claude review each PR as the `argus` account, and `workflows/test.yml` runs `bun test tests/`. See [Claude PR review](claude-review.md).
 - **`AGENTS.md`**: The criteria that review applies, and the repo's agent instructions. `CLAUDE.md` is a one-line `@AGENTS.md` import, so Claude Code loads the same text into any session opened in this repo.
 - **`scripts/argus-review.mjs`**: The read-only reader an agent uses to fetch the `argus` review of its own PR (the `argus-review` skill). See [Claude PR review](claude-review.md).
+- **`scripts/guard-main-checkout.mjs`**: A Claude Code `PreToolUse` hook, which the tracked `.claude/settings.json` runs. It refuses an `Edit`, `Write` or `NotebookEdit` call whose target is in the main checkout, because stow links that checkout into `$HOME`. A call in a worktree continues. See `docs/decisions/DOT-60.md`.
 - **`scripts/forgejo-review.mjs`** and **`tests/`**: The review's posting logic, and the tests that hold its security properties in place. `tests/remote/` runs `remote/install.sh` against a throwaway home.
 
 ## Git hooks (not a stow package)
