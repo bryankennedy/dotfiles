@@ -48,14 +48,12 @@ fetch() {
     rm -f "$fetched"
   fi
   # The forge's mirror first, where the runner sets CI_DOWNLOAD_MIRROR (the
-  # review runner, INFRA-374). It is on the review bridge, so the fence lets
-  # it through, and it names each file by its digest. The same digest check
-  # decides, so the mirror is not trusted, only near.
+  # review runner, INFRA-374). It names each file by its digest. The same
+  # digest check decides, so the mirror is not trusted.
   #
   # Each curl gives a connection 15 seconds (INFRA-388). Without that limit,
-  # a host that the review fence drops held one try for about 135 seconds,
-  # the kernel's SYN retries, and a blocked download held the review runner
-  # for about 9 minutes before the review failed.
+  # a host that does not answer held one try for about 135 seconds, the
+  # kernel's SYN retries, and the review failed only after about 9 minutes.
   if [ -n "${CI_DOWNLOAD_MIRROR:-}" ] && curl -fsS --connect-timeout 15 --max-time 120 -o "$3" "$CI_DOWNLOAD_MIRROR/$2" \
       && echo "$2  $3" | sha256sum -c --quiet - >/dev/null 2>&1; then
     echo "$(basename "$1"): fetched from the forge's mirror, digest verified"
