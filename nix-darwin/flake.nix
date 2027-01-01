@@ -97,7 +97,7 @@
         # in case it is connected again.
         { server = "claude.ai Cloudflare Developer Platform"; url = "https://bindings.mcp.cloudflare.com/*"; prefix = "mcp__claude_ai_Cloudflare_Developer_Platform"; }
       ];
-      # The one program that holds Full Disk Access for the bookmark sync
+      # The one program that holds the privacy grant for the bookmark sync
       # (docs/decisions/DOT-63.md). It starts the node of the system profile
       # with /etc/bookmark-sync/bookmark-sync, with a clean environment. The
       # source names no Nix store path, so this derivation, and with it the
@@ -257,8 +257,8 @@
       # iPhone (docs/decisions/DOT-63.md). launchd runs the sync when Chrome
       # saves its bookmarks, and each 30 minutes, which finds a bookmark that
       # was made in Safari. launchd starts bookmark-sync-launcher, so the
-      # launcher is the program that needs Full Disk Access to read the Safari
-      # folder. The launcher runs the copy of the script below, which root
+      # launcher is the program that needs access to the Safari folder and to
+      # the Chrome data. The launcher runs the copy of the script below, which root
       # owns, with --scheduled: each run is a no-op until the owner ran the
       # first sync by hand. A change to the script reaches the schedule at the
       # next darwin-rebuild switch. The stowed ~/bin/bookmark-sync is for a

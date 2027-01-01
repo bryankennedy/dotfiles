@@ -38,7 +38,7 @@ import {
   renameSync, rmSync, statSync, writeFileSync, writeSync,
 } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 // --- Binary property list ----------------------------------------------------
 //
@@ -718,18 +718,21 @@ const SHRINK_FLOOR = 20;
 const SHRINK_RATIO = 0.7;
 const LAUNCH_GAP_MS = 6 * 3600 * 1000;
 
-function loadAll(p, env = process.env) {
-  let original;
+// macOS protects the Safari folder and the data folder of Chrome. A scheduled
+// run gets its access from the launcher, which names itself in the error.
+function readGranted(file, env) {
   try {
-    original = readFileSync(p.plist);
+    return readFileSync(file);
   } catch (e) {
-    if (e.code === "EPERM" || e.code === "EACCES") {
-      // A scheduled run gets its access from the launcher, which names itself here.
-      throw new Error(`cannot read ${p.plist}. Give Full Disk Access to ${env.BOOKMARK_SYNC_GRANT_TO || process.execPath} in System Settings > Privacy & Security.`);
-    }
-    throw e;
+    if (e.code !== "EPERM" && e.code !== "EACCES") throw e;
+    const who = env.BOOKMARK_SYNC_GRANT_TO || process.execPath;
+    throw new Error(`cannot read ${file}. In System Settings > Privacy & Security, give ${who} access to ${dirname(file)} under Files & Folders, or give it Full Disk Access.`);
   }
-  const chrome = readChrome(JSON.parse(readFileSync(p.chrome, "utf8")));
+}
+
+function loadAll(p, env = process.env) {
+  const original = readGranted(p.plist, env);
+  const chrome = readChrome(JSON.parse(readGranted(p.chrome, env).toString("utf8")));
   return { original, root: parseBplist(original), chrome };
 }
 

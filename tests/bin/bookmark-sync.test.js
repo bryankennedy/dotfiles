@@ -494,7 +494,7 @@ test("without access to the Safari folder, the error names the program that need
     const env = { HOME: base, BOOKMARK_SYNC_SAFARI_DIR: join(base, "Safari"), BOOKMARK_SYNC_STATE_DIR: join(base, "state"), BOOKMARK_SYNC_CHROME: join(base, "c"), BOOKMARK_SYNC_NO_NOTIFY: "1", BOOKMARK_SYNC_GRANT_TO: "/the/launcher" };
     mkdirSync(env.BOOKMARK_SYNC_SAFARI_DIR);
     writeFileSync(join(env.BOOKMARK_SYNC_SAFARI_DIR, "Bookmarks.plist"), "x", { mode: 0o000 });
-    expect(() => sync({ env, log: () => {}, safariOpen: () => false })).toThrow("Give Full Disk Access to /the/launcher");
+    expect(() => sync({ env, log: () => {}, safariOpen: () => false })).toThrow(`give /the/launcher access to ${env.BOOKMARK_SYNC_SAFARI_DIR} under Files & Folders`);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

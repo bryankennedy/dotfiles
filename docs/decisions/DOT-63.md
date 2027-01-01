@@ -1,6 +1,6 @@
 ### DOT-63 — Copy the Chrome bookmarks into Safari
 
-**Decision.** `bin/bin/bookmark-sync` copies the Chrome bookmarks into Safari, one way. Chrome is the source of truth. iCloud carries the Safari bookmarks to the iPhone. A launchd user agent in `nix-darwin/flake.nix`, `bookmark-sync`, runs the script when Chrome saves its bookmarks, and each 30 minutes. It starts the script through a small launcher, which is the one program that holds Full Disk Access.
+**Decision.** `bin/bin/bookmark-sync` copies the Chrome bookmarks into Safari, one way. Chrome is the source of truth. iCloud carries the Safari bookmarks to the iPhone. A launchd user agent in `nix-darwin/flake.nix`, `bookmark-sync`, runs the script when Chrome saves its bookmarks, and each 30 minutes. It starts the script through a small launcher, which is the one program that holds the privacy grant.
 
 **Where each bookmark goes.**
 
@@ -43,7 +43,7 @@ A rename or a move in Chrome removes the Safari item and adds a new one. A chang
 
 **Why the script has its own reader and writer for the file.** The file is a binary property list. A conversion to XML with `plutil` loses the fraction of a second of each date. The reader and the writer in the script keep each value as it is. A round trip of the real file gave the same property list, value for value.
 
-**Permissions, and why there is a launcher.** The Safari folder is protected, and Full Disk Access is the only grant that opens it. macOS gives the grant of a launchd job to the program that launchd starts, and to each child of that program. If launchd started `node`, the grant would be on the `node` of the system profile, and each script that launchd starts with that `node` would have it. The owner chose a program of its own on 2027-01-01.
+**Permissions, and why there is a launcher.** macOS protects the Safari folder and the data folder of Chrome. On macOS 27.3, the owner gave the launcher access to two folders only, in System Settings > Privacy & Security > Files & Folders: `~/Library/Safari` and the Google Chrome data. A run from launchd with those two folders was good on 2027-01-01. Full Disk Access also works, but it is a larger grant than the script needs. On a macOS version that does not offer a folder grant, Full Disk Access is the only grant that opens the Safari folder. macOS gives the grant of a launchd job to the program that launchd starts, and to each child of that program. If launchd started `node`, the grant would be on the `node` of the system profile, and each script that launchd starts with that `node` would have it. The owner chose a program of its own on 2027-01-01.
 
 `nix-darwin/scripts/bookmark-sync-launcher.c` is that program. The flake builds it, and launchd starts it with no argument.
 
