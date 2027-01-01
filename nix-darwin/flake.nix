@@ -253,6 +253,27 @@
         };
       };
 
+      # Starts the CI runner on this Mac at login (docs/decisions/DOT-64.md). The
+      # script waits until the Mac has a tailnet address and the forge answers.
+      # Then it runs ci-on, which starts the Lima VM and the runner in it. With
+      # no tailnet or no forge the script exits 1, and KeepAlive runs it again
+      # after ThrottleInterval. After a good start it does not run again before
+      # the next login, so a runner that ci-off stopped stays stopped.
+      # AbandonProcessGroup lets the VM continue after the script exits.
+      launchd.user.agents.ci-runner = {
+        serviceConfig = {
+          Label = "com.bryan.ci-runner";
+          ProgramArguments = [ "${pkgs.bash}/bin/bash" "${./scripts/ci-runner-start.sh}" ];
+          WorkingDirectory = homeDir;
+          StandardOutPath = "${homeDir}/Library/Logs/ci-runner-stdout.log";
+          StandardErrorPath = "${homeDir}/Library/Logs/ci-runner-stderr.log";
+          RunAtLoad = true;
+          KeepAlive.SuccessfulExit = false;
+          ThrottleInterval = 60;
+          AbandonProcessGroup = true;
+        };
+      };
+
       # Copies the Chrome bookmarks into Safari, and iCloud carries them to the
       # iPhone (docs/decisions/DOT-63.md). launchd runs the sync when Chrome
       # saves its bookmarks, and each 30 minutes, which finds a bookmark that
@@ -362,7 +383,8 @@
           # JSON data utility
           "jq"
           # Linux VMs on macOS. The CI runner VM is a Lima instance; bin/bin/ci-on,
-          # ci-off and ci-status start, stop and show it (INFRA-534).
+          # ci-off and ci-status start, stop and show it (INFRA-534), and the
+          # ci-runner agent above starts it at login (DOT-64).
           "lima"
           # Mac App Store CLI, for masApps below. Declared so the uninstall
           # cleanup never removes it.

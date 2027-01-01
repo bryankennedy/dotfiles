@@ -15,9 +15,11 @@ in `nix-darwin/flake.nix`, and three commands in `bin/bin`.
 
 - Each one is safe to run again. `ci-on` leaves a part that already runs
   alone. `ci-off` exits 0 when there is nothing to stop.
-- Nothing starts the runner by itself. No launchd agent runs these commands,
-  and the unit in the VM cannot be enabled. The owner asked for no start at
-  login and no automation for a dock (2026-12-29).
+- The unit in the VM cannot be enabled, and there is no automation for a
+  dock. At first nothing started the runner by itself: the owner asked for
+  no start at login (2026-12-29). DOT-64 changed that part on 2027-01-01. A
+  launchd agent now runs `ci-on` at login, when the Mac is on the tailnet
+  and the forge answers (`docs/decisions/DOT-64.md`).
 - `ci-off` never stops the VM while the runner still runs. If the stop of
   the runner fails, the command stops there and the VM stays up.
 - `ci-on` does not build anything. With no VM, or with a VM that has no runner

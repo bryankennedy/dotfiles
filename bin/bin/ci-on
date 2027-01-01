@@ -4,7 +4,9 @@
 #
 # The VM is a Lima instance. The private infrastructure repository builds it
 # and sets it up (`make mac-ci` there). This command only starts things.
-# Nothing starts the runner at login: it runs after ci-on, until ci-off.
+# A launchd agent runs this command at login, when the Mac is on the tailnet
+# and the forge answers (docs/decisions/DOT-64.md). The runner then runs
+# until ci-off.
 set -eu
 
 VM=${CI_VM:-ci}

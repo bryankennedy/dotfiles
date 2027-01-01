@@ -81,9 +81,12 @@ describe("the three commands", () => {
     });
   }
 
-  test("no launchd agent and no shell start file runs them", () => {
+  // DOT-64: a launchd agent starts the runner at login, through a script that
+  // runs ci-on. tests/nix-darwin/ci-runner-start.test.js covers the script.
+  test("the flake runs none of them directly, and nothing runs ci-off", () => {
     const flake = readFileSync(join(ROOT, "nix-darwin", "flake.nix"), "utf8");
-    expect(flake).not.toMatch(/ci-(on|off|status)(?!,| and| start)/);
+    expect(flake).not.toMatch(/bin\/ci-(on|off|status)"/);
+    expect(flake).not.toMatch(/ci-off(?! stopped| and)/);
     expect(flake).toContain('"lima"');
   });
 });
